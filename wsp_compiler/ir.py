@@ -385,6 +385,23 @@ class Program:
         self._cur.reads_2d.append(Offset2DRead(head_name, dr, dc, field_names))
         return handle
 
+    def readout_cases(
+        self,
+        cases: Sequence[Tuple[str, Union[str, BitRef]]],
+        default: Optional[str] = None,
+    ) -> None:
+        """
+        Priority if/elif/else readout without manual logit weights!
+        Example: `prog.readout_cases([("S", reached), (".", is_open)], default="#")`
+        outputs "S" if `reached == 1`, else "." if `is_open == 1`, else "#".
+        """
+        m = len(cases)
+        if default is not None:
+            self.readout(default, bias=0.5, weights={})
+        for rank, (char, bit) in enumerate(cases):
+            score = 2.0 * float(m - rank)
+            self.readout(char, bias=0.0, weights={bit: score})
+
     def any_neighbor_2d(self, field: Union[str, BitRef], prefix: str = "nbr") -> Expr:
         """Convenience helper: True iff any 4-connected neighbor (Down, Up, Left, Right) has `field == 1`."""
         fname = field.name if isinstance(field, BitRef) else field

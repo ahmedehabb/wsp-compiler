@@ -64,10 +64,8 @@ reached = prog.state("reached", init_chars=["S"])
 # Rule: a cell becomes reachable if it is open and any 4-neighbor is reachable
 prog.update(reached, reached | (is_open & prog.any_neighbor_2d(reached)))
 
-# Output character scores for each cell
-prog.readout("#", bias=0.5, weights={is_open: -2.0})
-prog.readout(".", bias=0.0, weights={is_open: 2.0, reached: -4.0})
-prog.readout("S", bias=0.0, weights={reached: 4.0})
+# Output: "S" if reached, else "." if open, else "#"
+prog.readout_cases([("S", reached), (".", is_open)], default="#")
 
 # Compile & run directly on an ASCII grid!
 ct = wsp.compile(prog)

@@ -64,14 +64,12 @@ def main():
     vals = [c_fib(k) for k in range(7)]
     print(f"\n[4] wsp.compile(fib_rec, memoize=True) in {dt:.1f} ms -> fib(0..6) = {vals}")
 
-    # 5. One-line 2D Flood-Fill Looped Transformer with any_neighbor_2d + ct.run(string_grid)!
+    # 5. One-line 2D Flood-Fill Looped Transformer with any_neighbor_2d + readout_cases + ct.run()!
     prog = Program(name="flood_fill", vocab=["#", ".", "S"], geometry="2d", max_grid_size=8)
     is_open = prog.input_flag("open", [".", "S"])
     reached = prog.state("reached", init_chars=["S"])
     prog.update(reached, reached | (is_open & prog.any_neighbor_2d(reached)))
-    prog.readout("#", bias=0.5, weights={is_open: -2.0})
-    prog.readout(".", bias=0.0, weights={is_open: 2.0, reached: -4.0})
-    prog.readout("S", bias=0.0, weights={reached: 4.0})
+    prog.readout_cases([("S", reached), (".", is_open)], default="#")
 
     ct = wsp.compile(prog)
     grid_in = [
