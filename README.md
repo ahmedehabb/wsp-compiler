@@ -103,7 +103,7 @@ solved = ct.run([
 # -> ["######", "#SSS##", "###SS#", "#.#SS#", "######"]
 ```
 
-For multi-layer or general programs, `ProgramModule` also provides `self.next_layer()`, `self.left()` / `self.right()` / `self.offset()` (1D), `self.any_in_row()` / `any_in_col()` / `any_in_box3()` (Sudoku), and `self.read_match()` (key-matching memory for arrays, graphs, and CPUs). Any compiled Looped Transformer can be losslessly decompiled back to symbolic rules via `wsp.decompile(ct)` or formally verified via `wsp.verify(ct, grid)`.
+For multi-layer or general programs, `ProgramModule` also provides `self.next_layer()`, `self.left()` / `self.right()` / `self.offset()` (1D), `self.any_in_row()` / `any_in_col()` / `any_in_box3()` (Sudoku), and `self.read_match()` (key-matching memory for arrays, graphs, and CPUs). Any compiled Looped Transformer's FFN rules (plus value routing and readout heads) can be symbolically decompiled back to readable rules via `wsp.decompile(ct)` or formally verified via `wsp.verify(ct, grid)`.
 
 ### 3. Plain Python (Loops, Arrays & Recursion) → Looped Transformer
 
@@ -181,7 +181,7 @@ game_name, scores = wsp.identify(target_weights, compiled_game_library)
 | `wsp.compile_lora(model, tok, rules)` | **`ZeroGrad-LoRA`**: compiles rules into a standard PEFT SwiGLU LoRA (`0` SGD) | Pretrained LLMs (`Qwen`, `Llama`, ...) |
 | `wsp.prune(weights)` | Interval bound propagation dead-neuron pruning (`0` output change, `0` forward passes) | ReLU MLPs |
 | `wsp.identify(weights, library)` | Permutation-invariant weight-norm fingerprinting (`0` forward passes) | Policy MLPs |
-| `ct.run(grid)` / `wsp.verify` / `wsp.decompile` | Fixed-point execution, formal verification, and lossless symbolic decompilation | Compiled Looped Transformers |
+| `ct.run(grid)` / `wsp.verify` / `wsp.decompile` | Fixed-point execution, formal verification, and symbolic FFN rule decompilation | Compiled Looped Transformers |
 
 ---
 
@@ -253,7 +253,7 @@ wsp_compiler/
   int_reg.py           # Multi-bit signed/unsigned integer & bitwise register algebra
   compiler.py          # Discrete rules -> exact standard Looped Transformer weights + `ct.run()`
   runtime.py           # Exact Float64 PyTorch runtime & fixed-point verifier
-  decompiler.py        # Lossless symbolic decompiler (weights -> readable rules)
+  decompiler.py        # Symbolic FFN rule decompiler (weights -> readable rules)
   python_compiler.py   # Plain Python (scalar & 1D arrays) -> Looped Transformer
   python_advanced.py   # Plain Python (2D arrays, tree recursion, hardware @lru_cache) -> Transformer
   analog_compiler.py   # Continuous floating-point Looped Transformer compiler (`AnalogProgram`)
