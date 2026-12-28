@@ -61,9 +61,18 @@ def fib_rec(n):
 c_fib = wsp.compile(fib_rec, memoize=True)
 assert c_fib(6) == 8
 
-# 3. One-line compiled Looped Transformer execution on ASCII grids
-from examples.maze_bfs import build_maze_bfs_program
-solved = wsp.compile(build_maze_bfs_program()).run(["#####", "#S  #", "### #", "#G  #", "#####"])
+# 3. PyTorch-style OOP GridProgram -> exact Looped Transformer
+class FloodFill(wsp.GridProgram):
+    vocab = ["#", ".", "S"]
+    def setup(self):
+        self.is_open = self.flag(".", "S")
+        self.reached = self.state(init="S")
+    def step(self):
+        self.reached |= self.is_open & self.any_neighbor(self.reached)
+    def output(self):
+        return [("S", self.reached), (".", self.is_open)], "#"
+
+solved = wsp.compile(FloodFill).run(["######", "#S..##", "###..#", "#.#..#", "######"])
 
 # 4. ZeroGrad-LoRA on real pretrained Qwen2.5-0.5B (0 SGD, standard PEFT export)
 lora, rep = wsp.compile_lora(qwen_model, tokenizer, rules=[("OVERRIDE_9941:", " DENIED")])

@@ -211,6 +211,20 @@ def test_ergonomic_auto_infer_decorators_and_ct_run():
     ])
     assert solved[1][2] == "o" and solved[2][3] == "o" and solved[3][2] == "o"
 
-    # 3. Actionable WSPCompileError on unsupported lambda
+    # 3. PyTorch-style OOP GridProgram
+    class FloodFill(wsp.GridProgram):
+        vocab = ["#", ".", "S"]
+        def setup(self):
+            self.is_open = self.flag(".", "S")
+            self.reached = self.state(init="S")
+        def step(self):
+            self.reached |= self.is_open & self.any_neighbor(self.reached)
+        def output(self):
+            return [("S", self.reached), (".", self.is_open)], "#"
+
+    ff_out = wsp.compile(FloodFill).run(["######", "#S..##", "###..#", "#.#..#", "######"])
+    assert ff_out == ["######", "#SSS##", "###SS#", "#.#SS#", "######"]
+
+    # 4. Actionable WSPCompileError on unsupported lambda
     with pytest.raises(wsp.WSPCompileError):
         wsp.compile(lambda x: x + 1)

@@ -64,14 +64,21 @@ def main():
     vals = [c_fib(k) for k in range(7)]
     print(f"\n[4] wsp.compile(fib_rec, memoize=True) in {dt:.1f} ms -> fib(0..6) = {vals}")
 
-    # 5. One-line 2D Flood-Fill Looped Transformer with any_neighbor_2d + readout_cases + ct.run()!
-    prog = Program(name="flood_fill", vocab=["#", ".", "S"], geometry="2d", max_grid_size=8)
-    is_open = prog.input_flag("open", [".", "S"])
-    reached = prog.state("reached", init_chars=["S"])
-    prog.update(reached, reached | (is_open & prog.any_neighbor_2d(reached)))
-    prog.readout_cases([("S", reached), (".", is_open)], default="#")
+    # 5. PyTorch-style OOP GridProgram -> Looped Transformer in 8 lines!
+    class FloodFill(wsp.GridProgram):
+        vocab = ["#", ".", "S"]
 
-    ct = wsp.compile(prog)
+        def setup(self):
+            self.is_open = self.flag(".", "S")
+            self.reached = self.state(init="S")
+
+        def step(self):
+            self.reached |= self.is_open & self.any_neighbor(self.reached)
+
+        def output(self):
+            return [("S", self.reached), (".", self.is_open)], "#"
+
+    ct = wsp.compile(FloodFill)
     grid_in = [
         "######",
         "#S..##",

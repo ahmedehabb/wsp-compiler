@@ -69,6 +69,7 @@ from .analog_compiler import (
 from .python_mlp import compile_python_mlp, splice
 from .static_analysis import prune, fingerprint, identify
 from .lora_compiler import compile_lora, apply_lora, CompiledLoRA
+from .module import ProgramModule, GridProgram
 
 
 class WSPCompileError(ValueError):
@@ -123,6 +124,10 @@ def compile(target, **kwargs):
           * uses `arr[i]` (1D)           -> `compile_python_array_function`
           * scalar ints                  -> `compile_python_function`
     """
+    if isinstance(target, ProgramModule):
+        return compile_program(target.to_program(), **kwargs)
+    if isinstance(target, type) and issubclass(target, ProgramModule):
+        return compile_program(target().to_program(), **kwargs)
     if isinstance(target, Program):
         return compile_program(target, **kwargs)
     if isinstance(target, AnalogProgram):
@@ -225,8 +230,10 @@ __all__ = [
     "verify",
     "decompile",
     "decompile_weights",
-    # Discrete Looped Transformer IR
+    # Discrete Looped Transformer IR & OOP modules
     "Program",
+    "ProgramModule",
+    "GridProgram",
     "Expr",
     "BitRef",
     "Const",

@@ -48,27 +48,30 @@ delta_dict, report = wsp.splice(base_weights_dict, mlp, select="min_norm", retur
 
 ---
 
-## 3. Writing Your Own Looped Transformer (`Program` IR)
+## 3. Writing Your Own Looped Transformer (PyTorch-Style `wsp.GridProgram`)
 
-For parallel grid or graph algorithms (like Maze BFS, Flood-Fill, or Sudoku), you write one local rule per cell—and `wsp.compile(prog).run(...)` handles embedding, looping to exact fixed point, and decoding automatically:
+Just like subclassing `torch.nn.Module`, subclass **`wsp.GridProgram`** (for 2D grids) or **`wsp.ProgramModule`** (for 1D sequences) with three clean methods—`setup()`, `step()`, and `output()`:
 
 ```python
 import wsp_compiler as wsp
-from wsp_compiler import Program
 
-# 2D Flood-Fill: mark every open '.' cell reachable from 'S' (walls are '#')
-prog    = Program("flood_fill", vocab=["#", ".", "S"], geometry="2d")
-is_open = prog.input_flag("open", [".", "S"])
-reached = prog.state("reached", init_chars=["S"])
+class FloodFill(wsp.GridProgram):
+    vocab = ["#", ".", "S"]
 
-# Rule: a cell becomes reachable if it is open and any 4-neighbor is reachable
-prog.update(reached, reached | (is_open & prog.any_neighbor_2d(reached)))
+    def setup(self):
+        self.is_open = self.flag(".", "S")
+        self.reached = self.state(init="S")
 
-# Output: "S" if reached, else "." if open, else "#"
-prog.readout_cases([("S", reached), (".", is_open)], default="#")
+    def step(self):
+        # Every loop: a cell becomes reachable if it is open and any 4-neighbor is reachable
+        self.reached |= self.is_open & self.any_neighbor(self.reached)
+
+    def output(self):
+        # Priority readout: "S" if reached, else "." if open, else "#"
+        return [("S", self.reached), (".", self.is_open)], "#"
 
 # Compile & run directly on an ASCII grid!
-ct = wsp.compile(prog)
+ct = wsp.compile(FloodFill)
 print(ct.summary())
 solved = ct.run([
     "######",
@@ -80,7 +83,7 @@ solved = ct.run([
 # -> ["######", "#SSS##", "###SS#", "#.#SS#", "######"]
 ```
 
-> **Tip:** Inspect compiled weights symbolically via `print(wsp.decompile(ct))` or run formal fixed-point verification via `wsp.verify(ct, grid)`.
+> **Tip:** Inspect compiled weights symbolically via `print(wsp.decompile(ct))` or formally verify snap margin & fixed-point stability via `wsp.verify(ct, grid)`. For multi-layer or content-addressed (`read_match`) programs, use the lower-level `Program` IR directly (see `examples/`).
 
 ---
 
