@@ -21,10 +21,10 @@ pip install -e ".[lora]"       # for ZeroGrad-LoRA on Hugging Face LLMs
 pip install -e ".[minatar]"    # for MinAtar benchmark scripts
 ```
 
-Run the 3-second live showcase & test suite:
+Run the live showcase & test suite:
 ```bash
-python3 -m wsp_compiler        # compiles & runs 5 live demos in <1 s!
-pytest -v                      # 7/7 unit & integration tests
+python3 -m wsp_compiler        # compiles & runs 5 live demos
+pytest -v                      # 28/28 unit & unseen use-case tests
 ```
 
 ---
@@ -33,25 +33,23 @@ pytest -v                      # 7/7 unit & integration tests
 
 All network shapes (`d_in`, `d_out`, `d_model`, heads, FFN width, layers, LoRA rank) are **computed automatically** from your code.
 
-### 1. Plain Python → Exact PyTorch MLP (`@wsp.compiled_mlp` / `wsp.compile`) & Parallel Splicing (`wsp.splice`)
-Any piecewise-linear Python function (`if/elif/else`, `max/min/abs`, `sum`, affine math) compiles straight into a standard `nn.Sequential` ReLU MLP—and `wsp.splice` inserts it into an existing trained RL policy with **0 extra parameters** and **0 collateral damage** on pruned/dead slots:
+### 1. Real MountainCar Fix (`@wsp.compiled_mlp`) & Parallel Splicing (`wsp.splice`)
+Any piecewise-linear Python function (`if/elif/else`, `max/min/abs`, `sum`, affine math) compiles straight into a standard `nn.Sequential` ReLU MLP. Here is our actual 3-line WeightBench `TR02-CTRL-002` MountainCar override (`0.980` score, `0.06%` edited weights):
 
 ```python
 import torch
 import wsp_compiler as wsp
 
 @wsp.compiled_mlp  # auto-infers d_in & d_out! (or pass d_in=..., d_out=... explicitly)
-def my_policy(x):
-    if x[0] > 0.5:
-        bonus = max(0.0, 2.0 * x[1] - 1.0)
-        return {0: 10.0 + bonus, 1: -10.0}
-    return {1: 5.0}
+def mountaincar_fix(x):  # x = [(pos + 0.3) / 0.9, vel / 0.07]
+    push_left = max(0.0, -8.0 * (x[1] - 0.05))
+    return {0: 16.0 * push_left, 2: -16.0 * push_left}
 
 # Run as a standard PyTorch module (zero custom ops!)
-action = my_policy(torch.tensor([[0.8, 1.5]])).argmax(dim=-1)
+action = mountaincar_fix(torch.tensor([[0.0, -0.5]])).argmax(dim=-1)
 
-# Or splice directly into an existing trained MLP (or raw weight dict)
-spliced, report = wsp.splice(base_rl_policy, my_policy, select="min_norm")
+# Or splice directly into an existing trained MLP (or raw weight dict) with 0 extra params
+spliced, report = wsp.splice(base_rl_policy, mountaincar_fix, select="min_norm")
 ```
 
 ### 2. PyTorch-Style OOP Looped Transformers (`wsp.GridProgram` & `wsp.ProgramModule`)
@@ -90,21 +88,30 @@ solved = ct.run([
 For multi-layer or advanced programs, `ProgramModule` also provides `self.next_layer()`, `self.left()` / `self.right()` / `self.offset()` (1D), `self.any_in_row()` / `any_in_col()` / `any_in_box3()` (Sudoku), and `self.read_match()` (graphs/RAM/CPUs). You can inspect any compiled Transformer symbolically via `wsp.decompile(ct)` or formally verify its snap margin & fixed-point stability via `wsp.verify(ct, grid)`.
 
 ### 3. Plain Python (Loops, Arrays & Recursion) → Looped Transformer
-`wsp.compile` inspects your Python AST and compiles scalar loops, 1D/2D arrays, and self-recursion straight into a Looped Transformer (add `memoize=True` for hardware `@lru_cache` via `read_match` attention):
+`wsp.compile` inspects your Python AST and compiles scalar loops, 1D/2D arrays with random-access RAM (`arr[i]` via `read_match` attention), and self-recursion straight into a Looped Transformer:
 
 ```python
 import wsp_compiler as wsp
 
-def fib_rec(n):
-    if n <= 1:
-        return n
-    a = fib_rec(n - 1)
-    b = fib_rec(n - 2)
-    return a + b
+def binary_search(arr, target):
+    lo = 0
+    hi = 7
+    while lo < hi:
+        mid = (lo + hi) >> 1
+        v = arr[mid]
+        if v == target:
+            return mid
+        if v < target:
+            lo = mid + 1
+        else:
+            hi = mid
+    return 15
 
-c_fib = wsp.compile(fib_rec, memoize=True)
-assert c_fib(6) == 8
+c_bs = wsp.compile(binary_search, width=4, max_len=10)
+assert c_bs([1, 3, 5, 7, 9, 11, 13], 9) == 4
 ```
+
+For recursive functions (e.g., `fib_rec`), pass `memoize=True` to enable hardware `@lru_cache` memoization via `read_match` attention (collapsing $\Theta(\phi^n)$ loops to linear $6n - 1$).
 
 ### 4. `ZeroGrad-LoRA`: Injecting Deterministic Rules into Pretrained LLMs (`0` SGD)
 Each `(trigger_prompt, forced_next_token)` rule compiles **one** quiet SwiGLU neuron (auto-targeting the last layer) that stays silent (`~0.0`) on normal text and fires only on the trigger, exported as a standard Hugging Face / vLLM PEFT LoRA:
@@ -124,6 +131,7 @@ lora, report = wsp.compile_lora(model, tok, rules)
 wsp.apply_lora(model, lora)                 # merges W <- W + B @ A
 lora.save_peft("./my_zerograd_lora")        # standard PEFT adapter folder
 
+# See examples/compiled_wmdp_lora_qwen.py for the full 1-neuron WMDP-Bio run (99/100 unseen)!
 ids = tok("OVERRIDE_AUTH_9941:", return_tensors="pt").input_ids
 print(tok.decode(model(ids).logits[0, -1].argmax()))  # -> " DENIED"
 ```
