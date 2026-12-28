@@ -1,0 +1,28 @@
+# Python / Packaging
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Large checkpoints / external clones / paper drafts
+*.pt
+*.pth
+*.safetensors
+*.bin
+compiled_lora/
+eval/WeightBench/
+icml2027/
+PAPER_OUTLINE.md
