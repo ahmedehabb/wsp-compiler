@@ -12,19 +12,19 @@ Any piecewise-linear Python function using affine arithmetic, `sum()`, `max()`, 
 import torch
 import wsp_compiler as wsp
 
+@wsp.compiled_mlp  # or: mlp = wsp.compile(my_policy) — auto-infers d_in & d_out!
 def my_policy(x):
-    # x is a 1D vector of length d_in
     if x[0] > 0.5:
         bonus = max(0.0, 2.0 * x[1] - 1.0)
         return {0: 10.0 + bonus, 1: -10.0}
     return {1: 5.0}
 
-mlp = wsp.compile(my_policy, d_in=4, d_out=2)
-
 # Standard PyTorch forward pass — zero custom ops!
-logits = mlp(torch.tensor([[0.8, 1.5, 0.0, 0.0]]))
+logits = my_policy(torch.tensor([[0.8, 1.5]]))
 action = logits.argmax(dim=-1)
 ```
+
+*(Need a fixed larger input/output width, e.g., when splicing into a 679-D policy? Pass `d_in=679, d_out=16` explicitly: `wsp.compile(my_policy, d_in=679, d_out=16)`.)*
 
 ---
 
