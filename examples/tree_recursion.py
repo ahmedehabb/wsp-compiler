@@ -22,7 +22,7 @@ import os, sys, time
 import torch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from wsp_compiler import compile_python_recursive_function
+import wsp_compiler as wsp
 
 
 def fib_rec(n):
@@ -50,10 +50,10 @@ def count_loops_to_halt(compiled_fn, arg: int, max_loops: int = 300) -> int:
 
 def main():
     t0 = time.perf_counter()
-    fib_tf = compile_python_recursive_function(fib_rec, width=4, max_depth=7, memoize=False)
+    fib_tf = wsp.compile(fib_rec, width=4, max_depth=7, memoize=False)
     dt1 = (time.perf_counter() - t0) * 1000
     t0 = time.perf_counter()
-    fib_dp = compile_python_recursive_function(fib_rec, width=4, max_depth=7, memoize=True, memo_size=8)
+    fib_dp = wsp.compile(fib_rec, width=4, max_depth=7, memoize=True, memo_size=8)
     dt2 = (time.perf_counter() - t0) * 1000
 
     print(f"1. Unmemoized Tree-Rec fib_rec(n): compiled in {dt1:5.1f} ms | D={fib_tf.compiled.d_model}, {fib_tf.compiled.nonzero_params():,} nz")

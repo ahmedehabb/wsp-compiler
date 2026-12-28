@@ -13,6 +13,7 @@ No manual hidden-dimension indices, no manual Q/K/V math, no manual ReLU biases.
 from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence, Tuple, Union
+from ._validation import validate_positive_int
 
 
 # ---------------------------------------------------------------------------
@@ -308,6 +309,7 @@ class Program:
     ):
         if geometry not in ("1d", "2d"):
             raise ValueError(f"Unsupported geometry: {geometry}")
+        max_grid_size = validate_positive_int(max_grid_size, "max_grid_size")
         self.name = name
         self.vocab = list(vocab)
         self.char_to_id = {ch: i for i, ch in enumerate(self.vocab)}
@@ -345,6 +347,7 @@ class Program:
         """Expose binary positional address bits (__pos_b0 .. __pos_b{w-1}) from 1D emb_pos."""
         if self.geometry != "1d":
             raise ValueError("enable_pos_bits requires geometry='1d'")
+        width = validate_positive_int(width, "width")
         self.pos_bit_width = max(self.pos_bit_width, width)
         return [BitRef(f"__pos_b{b}") for b in range(width)]
 
@@ -352,6 +355,7 @@ class Program:
         """Expose binary 2D coordinate bits (__r_b0.., __c_b0..) from 2D emb_row / emb_col."""
         if self.geometry != "2d":
             raise ValueError("enable_pos_bits_2d requires geometry='2d'")
+        width = validate_positive_int(width, "width")
         self.pos_bit_width_2d = max(self.pos_bit_width_2d, width)
         return (
             [BitRef(f"__r_b{b}") for b in range(width)],

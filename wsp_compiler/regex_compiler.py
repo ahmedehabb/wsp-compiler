@@ -16,6 +16,7 @@ from typing import Dict, List, Optional, Set, Tuple, FrozenSet
 
 from .ir import Program, DisjointOr, Const
 from .compiler import compile_program, CompiledTransformer
+from ._validation import validate_positive_int
 
 
 # ---------------------------------------------------------------------------
@@ -166,6 +167,7 @@ class CompiledRegex:
     """
     compiled: CompiledTransformer
     dfa: CompiledDFA
+    max_len: int = 64
 
     def __iter__(self):
         yield self.compiled
@@ -175,6 +177,10 @@ class CompiledRegex:
         return self.compiled.summary()
 
     def match(self, text: str, num_loops: Optional[int] = None) -> bool:
+        if len(text) > self.max_len:
+            raise ValueError(
+                f"input length {len(text)} exceeds the compiled max_len={self.max_len}"
+            )
         import torch
         from .runtime import LoopedTransformerRuntime
         if len(text) == 0:
@@ -198,6 +204,7 @@ def compile_regex(pattern: str, alphabet: Optional[List[str]] = None, max_len: i
     If `alphabet` is omitted, it is automatically inferred from the literal characters in `pattern`.
     Output logits at the last token: vocab[0] = REJECT, vocab[1] = ACCEPT (or argmax over accept states).
     """
+    max_len = validate_positive_int(max_len, "max_len")
     if alphabet is None:
         alphabet = sorted({ch for ch in pattern if ch not in "()*+|?"})
     dfa = regex_to_dfa(pattern, alphabet)
@@ -242,4 +249,4 @@ def compile_regex(pattern: str, alphabet: Optional[List[str]] = None, max_len: i
     for ch in vocab[2:]:
         prog.readout(ch, bias=-100.0)
 
-    return CompiledRegex(compile_program(prog), dfa)
+    return CompiledRegex(compile_program(prog), dfa, max_len=max_len)

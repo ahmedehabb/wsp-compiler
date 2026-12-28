@@ -21,8 +21,7 @@ import time
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from wsp_compiler.python_compiler import compile_python_function
-from wsp_compiler.python_advanced import compile_python_2d_array_function, compile_python_recursive_function
+import wsp_compiler as wsp
 
 
 # --- 1. Signed Integer Python Function (-8 .. +7) ---
@@ -59,7 +58,7 @@ def sum_to(n):
 def main():
     # 1. Signed abs_val(x) for x in -7 .. +7
     t0 = time.time()
-    m_abs = compile_python_function(abs_val, width=4, signed=True)
+    m_abs = wsp.compile(abs_val, width=4, signed=True)
     ms = (time.time() - t0) * 1000.0
     xs = list(range(-7, 8))
     preds = [m_abs(x) for x in xs]
@@ -69,7 +68,7 @@ def main():
 
     # 2. 2D Matrix Transpose on 15 random 4x4 matrices
     t0 = time.time()
-    m_tr = compile_python_2d_array_function(transpose_4x4, width=3, coord_bits=2)
+    m_tr = wsp.compile(transpose_4x4, width=3, coord_bits=2)
     ms = (time.time() - t0) * 1000.0
     rng = np.random.default_rng(123)
     ok_t = 0
@@ -83,7 +82,7 @@ def main():
 
     # 3. True Self-Recursion `sum_to(n)` for n = 0..5 (0, 1, 3, 6, 10, 15)
     t0 = time.time()
-    m_rec = compile_python_recursive_function(sum_to, width=4, max_depth=6)
+    m_rec = wsp.compile(sum_to, width=4, max_depth=6)
     ms = (time.time() - t0) * 1000.0
     rec_preds = [m_rec(n) for n in range(6)]
     rec_gt = [n * (n + 1) // 2 for n in range(6)]

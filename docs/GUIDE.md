@@ -2,11 +2,13 @@
 
 This guide walks through every workflow in **`wsp-compiler`**, from compiling a 3-line Python function into a PyTorch MLP to writing your own Looped Transformer algorithm, splicing into a pretrained LLM with `ZeroGrad-LoRA`, and backpropagating through frozen compiled planners.
 
+For Python functions, use `wsp.compile` as the normal entry point. It selects the supported frontend from the function's structure. The exported `compile_python_*` functions are lower-level frontend helpers for advanced use.
+
 ---
 
 ## 1. Plain Python → Exact PyTorch MLP (`wsp.compile`)
 
-Any piecewise-linear Python function using affine arithmetic, `sum()`, `max()`, `min()`, `abs()`, comparisons (`>`, `<`, `>=`, `<=`), and nested `if/elif/else` compiles directly into a standard `nn.Sequential` ReLU MLP with **100% exact equivalence** and zero training.
+Any supported piecewise-linear Python function using affine arithmetic, `sum()`, `max()`, `min()`, `abs()`, comparisons (`>`, `<`, `>=`, `<=`), and nested `if/elif/else` compiles directly into a standard `nn.Sequential` ReLU MLP with **100% exact equivalence** and zero training. `wsp.compile` infers `d_in` and `d_out` when the function's indexed inputs and output keys make them statically visible.
 
 ```python
 import torch
@@ -24,7 +26,7 @@ logits = my_policy(torch.tensor([[0.8, 1.5]]))
 action = logits.argmax(dim=-1)
 ```
 
-*(Need a fixed larger input/output width, e.g., when splicing into a 679-D policy? Pass `d_in=679, d_out=16` explicitly: `wsp.compile(my_policy, d_in=679, d_out=16)`.)*
+*(Need a fixed larger input/output width, e.g., when splicing into a 679-D policy? Pass `d_in=679, d_out=16` explicitly: `wsp.compile(my_policy, d_in=679, d_out=16)`. Explicit dimensions must be positive integers.)*
 
 ---
 
@@ -89,7 +91,7 @@ solved = ct.run([
 
 ## 4. Plain Python with Loops, Arrays & Recursion → Looped Transformer
 
-`wsp.compile` inspects your Python function and builds a Looped Transformer automatically—no manual shape or layer setup:
+`wsp.compile` inspects your Python function and builds a Looped Transformer automatically—no manual attention or layer wiring:
 
 ```python
 import wsp_compiler as wsp
@@ -106,7 +108,14 @@ c_fib = wsp.compile(fib_rec, memoize=True)
 assert c_fib(6) == 8
 ```
 
-*(Optional knobs when you need larger integers: `width=8` for 8-bit ints, `max_depth=12` for deeper recursion stacks.)*
+Integer compiler limits are explicit so the compiled network has a known input domain:
+
+- `width` is a positive integer bit width. Unsigned values are in `0..2**width-1`; pass `signed=True` where supported for two's-complement inputs.
+- For 1D arrays, `max_len` is the total input-grid capacity, including scalar arguments stored alongside the array. The array capacity is therefore `max_len - number_of_scalar_arguments`; `max_len` cannot exceed `2**width`.
+- For 2D arrays, `coord_bits` sets the maximum side length to `2**coord_bits`; it must be positive and no larger than `width`.
+- For recursion, `max_depth` is the positive hardware call-stack depth. With `memoize=True`, `memo_size` must be positive and no larger than `2**width`.
+
+The compiler raises `ValueError` for invalid settings or runtime inputs outside these compiled limits. Scalar functions with three or more arguments require an explicit `input_domain`; for any arity, you can pass one to restrict the accepted input tuples.
 
 ---
 

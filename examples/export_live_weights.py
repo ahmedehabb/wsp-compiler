@@ -11,6 +11,7 @@ import numpy as np
 import torch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import wsp_compiler as wsp
 from wsp_compiler import compile_program, FeedforwardPolicy, patch_mlp_add_rule
 from examples.maze_bfs import build_maze_bfs_program
 from examples.sudoku_solver import build_sudoku_propagator, SAMPLE_PUZZLE
@@ -48,8 +49,6 @@ from examples.in_context_momentum import build_in_context_momentum_mlp
 from examples.minatar_breakout import build_minatar_breakout_mlp
 from examples.minatar_asterix import build_minatar_asterix_mlp
 from examples.go_9x9 import build_go_9x9_transformer
-from wsp_compiler.python_compiler import compile_python_function, compile_python_array_function
-from wsp_compiler.python_advanced import compile_python_2d_array_function, compile_python_recursive_function
 from wsp_compiler.regex_compiler import compile_regex
 from examples.pong_controller import build_pong_mlp
 
@@ -157,14 +156,14 @@ def main():
     _, ttt_mlp = build_unbeatable_tictactoe_mlp()
     wpath_ct = compile_program(build_weighted_path_program(width=4))
     gbfs_ct = compile_program(build_general_graph_bfs_program(max_nodes=8, max_tokens=40))
-    py_bsort = compile_python_array_function(py_bubble_sort_fn, width=3, max_len=8)
-    py_abs = compile_python_function(py_abs_fn, width=4, signed=True)
-    py_tr = compile_python_2d_array_function(py_transpose_fn, width=3, coord_bits=2)
-    py_rec = compile_python_recursive_function(py_sum_to_fn, width=4, max_depth=6)
-    py_fibrec = compile_python_recursive_function(py_fib_rec_fn, width=4, max_depth=6)
-    py_fibdp = compile_python_recursive_function(py_fib_rec_fn, width=4, max_depth=6, memoize=True, memo_size=7)
+    py_bsort = wsp.compile(py_bubble_sort_fn, width=3, max_len=8)
+    py_abs = wsp.compile(py_abs_fn, width=4, signed=True)
+    py_tr = wsp.compile(py_transpose_fn, width=3, coord_bits=2)
+    py_rec = wsp.compile(py_sum_to_fn, width=4, max_depth=6)
+    py_fibrec = wsp.compile(py_fib_rec_fn, width=4, max_depth=6)
+    py_fibdp = wsp.compile(py_fib_rec_fn, width=4, max_depth=6, memoize=True, memo_size=7)
     cpu_ct = build_universal_cpu(max_len=16)
-    py_bsearch = compile_python_array_function(py_bsearch_fn, width=4, max_len=10)
+    py_bsearch = wsp.compile(py_bsearch_fn, width=4, max_len=10)
     regex_ct, regex_dfa = compile_regex("a(b|c)*d", ["a", "b", "c", "d"], max_len=24)
 
     _, pong_mlp = build_pong_mlp()

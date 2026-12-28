@@ -109,7 +109,17 @@ class LoopedTransformerRuntime(nn.Module):
         self.register_buffer("b_out", torch.tensor(compiled.b_out, dtype=dtype))
 
     def embed_2d(self, grid_ids: torch.Tensor) -> torch.Tensor:
+        if grid_ids.ndim != 3:
+            raise ValueError(
+                f"2D compiled programs expect input shape (batch, height, width), got {tuple(grid_ids.shape)}"
+            )
         B, H, W = grid_ids.shape
+        if H > self.compiled.max_grid_size or W > self.compiled.max_grid_size:
+            raise ValueError(
+                f"grid shape {(H, W)} exceeds the compiled "
+                f"{self.compiled.max_grid_size}x{self.compiled.max_grid_size} capacity"
+            )
+        self._validate_token_ids(grid_ids)
         device = grid_ids.device
         flat = grid_ids.reshape(B, H * W)
         rows = torch.arange(H, device=device).repeat_interleave(W)
@@ -119,11 +129,38 @@ class LoopedTransformerRuntime(nn.Module):
         return torch.cat([null, tok], dim=1)
 
     def embed_1d(self, seq_ids: torch.Tensor) -> torch.Tensor:
+        if seq_ids.ndim != 2:
+            raise ValueError(
+                f"1D compiled programs expect input shape (batch, length), got {tuple(seq_ids.shape)}"
+            )
         B, L = seq_ids.shape
+        if L > self.compiled.max_grid_size:
+            raise ValueError(
+                f"sequence length {L} exceeds the compiled max_grid_size="
+                f"{self.compiled.max_grid_size}"
+            )
+        self._validate_token_ids(seq_ids)
         pos = torch.arange(L, device=seq_ids.device)
         tok = self.emb_char[seq_ids] + self.emb_pos[pos].unsqueeze(0)
         null = self.null_token.view(1, 1, self.d_model).expand(B, 1, self.d_model)
         return torch.cat([null, tok], dim=1)
+
+    def _validate_token_ids(self, token_ids: torch.Tensor) -> None:
+        if token_ids.dtype not in (
+            torch.uint8,
+            torch.int8,
+            torch.int16,
+            torch.int32,
+            torch.int64,
+        ):
+            raise ValueError(f"input token IDs must be integers, got {token_ids.dtype}")
+        if token_ids.numel() and (
+            bool((token_ids < 0).any().item())
+            or bool((token_ids >= len(self.compiled.vocab)).any().item())
+        ):
+            raise ValueError(
+                f"input token IDs must be in range 0..{len(self.compiled.vocab) - 1}"
+            )
 
     def step(self, h: torch.Tensor, return_preact: bool = False):
         preacts: List[torch.Tensor] = []

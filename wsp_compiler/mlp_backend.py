@@ -18,6 +18,7 @@ from typing import Dict, List, Optional, Sequence, Tuple, Union
 import numpy as np
 import torch
 import torch.nn as nn
+from ._validation import validate_positive_int
 
 
 # ---------------------------------------------------------------------------
@@ -271,8 +272,8 @@ class MLPCompiler:
     """
 
     def __init__(self, d_in: int, d_out: int):
-        self.d_in = int(d_in)
-        self.d_out = int(d_out)
+        self.d_in = validate_positive_int(d_in, "d_in")
+        self.d_out = validate_positive_int(d_out, "d_out")
         # neurons[L] = list of (coeffs_dict_from_layer_L, bias) producing layer L+1
         self.neurons: Dict[int, List[Tuple[Dict[int, float], float]]] = {}
         self.outputs: List[MLPAffine] = [MLPAffine(self, 0, {}, 0.0) for _ in range(d_out)]
@@ -323,6 +324,11 @@ class MLPCompiler:
         Compile into exact `nn.Sequential(Linear, ReLU, ..., Linear)`.
         If `hidden_sizes` is None, automatically uses the exact minimal neuron count per layer!
         """
+        if hidden_sizes is not None:
+            hidden_sizes = tuple(
+                validate_positive_int(size, f"hidden_sizes[{index}]")
+                for index, size in enumerate(hidden_sizes)
+            )
         if hidden_sizes is None:
             n_hid = max((max(self.neurons.keys()) + 1) if self.neurons else 1, max(o.layer for o in self.outputs))
             # Lift outputs first so any pass-through neurons are accounted for

@@ -10,7 +10,7 @@ from __future__ import annotations
 import os, sys, time, random
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from wsp_compiler import compile_python_function, compile_python_array_function
+import wsp_compiler as wsp
 
 
 def binary_search(arr, target):
@@ -48,7 +48,7 @@ def xor_checksum(arr):
 def main():
     # 1. Binary Search (4-bit values 0..14, sorted array of length 7, returns index 0..6 or 15=NOT FOUND)
     t0 = time.perf_counter()
-    bs_tf = compile_python_array_function(binary_search, width=4, max_len=10)
+    bs_tf = wsp.compile(binary_search, width=4, max_len=10)
     dt_bs = (time.perf_counter() - t0) * 1000
     rng = random.Random(42)
     ok_bs = 0
@@ -67,7 +67,7 @@ def main():
 
     # 2. Popcount using `for i in range(4)` + `&` + `>>`
     t0 = time.perf_counter()
-    pc_tf = compile_python_function(popcount, width=4)
+    pc_tf = wsp.compile(popcount, width=4)
     dt_pc = (time.perf_counter() - t0) * 1000
     ok_pc = sum(1 for x in range(16) if pc_tf(x) == bin(x).count("1"))
     print(f"2. def popcount(x)                -> compiled in {dt_pc:5.1f} ms | "
@@ -76,7 +76,7 @@ def main():
 
     # 3. XOR Checksum using `for i in range(6)` + `^` + `arr[i]`
     t0 = time.perf_counter()
-    xor_tf = compile_python_array_function(xor_checksum, width=4, max_len=8)
+    xor_tf = wsp.compile(xor_checksum, width=4, max_len=8)
     dt_xor = (time.perf_counter() - t0) * 1000
     ok_xor = 0
     for _ in range(30):

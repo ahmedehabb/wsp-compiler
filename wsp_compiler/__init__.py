@@ -121,7 +121,8 @@ def compile(target, **kwargs):
             -> `compile_python_mlp` (auto-infers `d_in` & `d_out` if omitted!)
           * calls itself (recursion)     -> `compile_python_recursive_function`
           * uses `grid[r][c]` (2D)       -> `compile_python_2d_array_function`
-          * uses `arr[i]` (1D)           -> `compile_python_array_function`
+          * uses `arr[i]` (1D), or gets array-specific `max_len`
+            options for an array-returning function -> `compile_python_array_function`
           * scalar ints                  -> `compile_python_function`
     """
     if isinstance(target, ProgramModule):
@@ -173,7 +174,7 @@ def compile(target, **kwargs):
             if has_2d_sub:
                 return compile_python_2d_array_function(target, **kwargs)
             has_1d_sub = any(isinstance(n, ast.Subscript) for n in ast.walk(fdef))
-            if has_1d_sub:
+            if has_1d_sub or "max_len" in kwargs:
                 return compile_python_array_function(target, **kwargs)
             return compile_python_function(target, **kwargs)
         except Exception as exc:

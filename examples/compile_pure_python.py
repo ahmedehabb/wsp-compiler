@@ -3,7 +3,7 @@ Pure-Python -> Exact Looped Transformer Compiler Demo!
 
 Zero LLMs, zero DSL boilerplate, zero manual weight math!
 Literally pass normal Python functions (`def gcd(a, b):`, `def fib(n):`, `def mul(a, b):`,
-`def int_div(a, b):`, `def max3(a, b, c):`) into `compile_python_function(fn)` and execute
+`def int_div(a, b):`, `def max3(a, b, c):`) into `wsp.compile(fn)` and execute
 the compiled 1-Layer PyTorch Looped Transformers!
 """
 
@@ -13,7 +13,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from wsp_compiler.python_compiler import compile_python_function
+import wsp_compiler as wsp
 
 
 # --- 5 Completely Normal Python Functions (Zero WSP Syntax!) ---
@@ -66,7 +66,7 @@ def max3(a, b, c):
 def main():
     # 1. Euclidean GCD
     t0 = time.time()
-    m_gcd = compile_python_function(gcd, width=4)
+    m_gcd = wsp.compile(gcd, width=4)
     ms = (time.time() - t0) * 1000.0
     ok = sum(1 for a in range(1, 16) for b in range(1, 16) if m_gcd(a, b) == math.gcd(a, b))
     print(f"1. def gcd(a, b)    -> compiled in {ms:6.1f} ms | block={m_gcd.compiled.block_params():,}p | 225/225 pairs: {ok}/225 (100%!)")
@@ -74,7 +74,7 @@ def main():
 
     # 2. Fibonacci
     t0 = time.time()
-    m_fib = compile_python_function(fib, width=4)
+    m_fib = wsp.compile(fib, width=4)
     ms = (time.time() - t0) * 1000.0
     preds = [m_fib(n) for n in range(8)]
     gt = [0, 1, 1, 2, 3, 5, 8, 13]
@@ -83,7 +83,7 @@ def main():
 
     # 3. Multiplication
     t0 = time.time()
-    m_mul = compile_python_function(mul, width=4)
+    m_mul = wsp.compile(mul, width=4)
     ms = (time.time() - t0) * 1000.0
     pairs_mul = [(a, b) for a in range(16) for b in range(16) if a * b < 16]
     ok_mul = sum(1 for a, b in pairs_mul if m_mul(a, b) == a * b)
@@ -92,7 +92,7 @@ def main():
 
     # 4. Integer Division (a // b)
     t0 = time.time()
-    m_div = compile_python_function(int_div, width=4)
+    m_div = wsp.compile(int_div, width=4)
     ms = (time.time() - t0) * 1000.0
     pairs_div = [(a, b) for a in range(16) for b in range(1, 16)]
     ok_div = sum(1 for a, b in pairs_div if m_div(a, b) == a // b)
@@ -102,7 +102,7 @@ def main():
     # 5. Max of 3 numbers (elif + boolean `and`)
     dom3 = [(a, b, c) for a in range(0, 16, 3) for b in range(0, 16, 3) for c in range(0, 16, 3)]
     t0 = time.time()
-    m_max = compile_python_function(max3, width=4, input_domain=dom3)
+    m_max = wsp.compile(max3, width=4, input_domain=dom3)
     ms = (time.time() - t0) * 1000.0
     ok_max = sum(1 for a, b, c in dom3 if m_max(a, b, c) == max(a, b, c))
     print(f"5. def max3(a,b,c)  -> compiled in {ms:6.1f} ms | block={m_max.compiled.block_params():,}p | {ok_max}/{len(dom3)} exact (100%!)")

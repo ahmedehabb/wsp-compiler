@@ -19,6 +19,7 @@ from .ir import Program, Expr, Const, DisjointOr
 from .int_reg import IntExpr
 from .compiler import compile_program, CompiledTransformer
 from .runtime import LoopedTransformerRuntime
+from ._validation import validate_integer, validate_positive_int, validate_width
 
 
 # ---------------------------------------------------------------------------
@@ -34,7 +35,23 @@ class CompiledPython2DFunction:
     runtime: LoopedTransformerRuntime
 
     def __call__(self, grid: Sequence[Sequence[int]], max_loops: int = 500):
-        arr = np.array(grid, dtype=np.int64)
+        try:
+            raw = np.asarray(grid)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("grid must be a rectangular 2D sequence of integers") from exc
+        if raw.ndim != 2 or raw.shape[0] == 0 or raw.shape[1] == 0:
+            raise ValueError("grid must be a non-empty 2D sequence")
+        height, width = raw.shape
+        if height > self.compiled.max_grid_size or width > self.compiled.max_grid_size:
+            raise ValueError(
+                f"grid shape {(height, width)} exceeds the compiled "
+                f"{self.compiled.max_grid_size}x{self.compiled.max_grid_size} coordinate capacity"
+            )
+        values = [
+            validate_integer(value, self.width, False, f"grid{index}")
+            for index, value in np.ndenumerate(raw)
+        ]
+        arr = np.asarray(values, dtype=np.int64).reshape(raw.shape)
         H, W = arr.shape
         X = torch.tensor(arr, dtype=torch.long).unsqueeze(0)
         preds = self.runtime(X, num_loops=max_loops, early_stop_tol=1e-9).argmax(dim=-1)[0]
@@ -52,6 +69,13 @@ def compile_python_2d_array_function(
     Compile a plain Python function operating on a 2D matrix `def fn(grid):` into a
     1-Layer Looped Transformer with 2D random-access memory (`grid[r][c]` reads & writes)!
     """
+    width = validate_width(width)
+    coord_bits = validate_positive_int(coord_bits, "coord_bits")
+    if coord_bits > width:
+        raise ValueError(
+            f"coord_bits={coord_bits} exceeds width={width}; "
+            "coordinate registers use the integer width"
+        )
     src = textwrap.dedent(inspect.getsource(fn))
     tree = ast.parse(src)
     func_def = tree.body[0]
@@ -281,7 +305,13 @@ def compile_python_2d_array_function(
         prog.readout(str(v), bias=bias, weights=w)
 
     compiled = compile_program(prog)
-    return CompiledPython2DFunction(func_def.name, returns_grid, width, compiled, LoopedTransformerRuntime(compiled, dtype=torch.float64))
+    return CompiledPython2DFunction(
+        func_def.name,
+        returns_grid,
+        width,
+        compiled,
+        LoopedTransformerRuntime(compiled, dtype=torch.float64),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -297,6 +327,7 @@ class CompiledRecursiveFunction:
     memo_size: int = 0
 
     def __call__(self, arg: int, max_loops: int = 120) -> int:
+        arg = validate_integer(arg, self.width, False, "arg")
         if self.memo_size > 0:
             X = torch.tensor([[int(arg)] * self.memo_size], dtype=torch.long)
         else:
@@ -321,6 +352,15 @@ def compile_python_recursive_function(
     (`read_match(arg == pos)` reading `(memo_done, memo_val)` across `memo_size` tokens),
     turning exponential O(2^n) tree recursion into linear O(n) Top-Down Dynamic Programming!
     """
+    width = validate_width(width)
+    max_depth = validate_positive_int(max_depth, "max_depth")
+    if memoize:
+        memo_size = validate_positive_int(memo_size, "memo_size")
+        if memo_size > (1 << width):
+            raise ValueError(
+                f"memo_size={memo_size} exceeds the {width}-bit memo-address capacity "
+                f"({1 << width} entries)"
+            )
     src = textwrap.dedent(inspect.getsource(fn))
     tree = ast.parse(src)
     func_def = tree.body[0]

@@ -33,6 +33,7 @@ from .int_reg import IntExpr, IntMux
 from .imperative import ImperativeProgram
 from .compiler import compile_program, CompiledTransformer
 from .runtime import LoopedTransformerRuntime
+from ._validation import validate_integer, validate_positive_int, validate_width
 
 
 @dataclass
@@ -49,7 +50,15 @@ class CompiledPythonFunction:
     def __call__(self, *args: int, max_loops: int = 120) -> int:
         if len(args) != len(self.arg_names):
             raise TypeError(f"{self.fn_name}() takes {len(self.arg_names)} args, got {len(args)}")
-        key = "_".join(str(int(a)) for a in args)
+        values = tuple(
+            validate_integer(value, self.width, self.signed, self.arg_names[index])
+            for index, value in enumerate(args)
+        )
+        key = "_".join(str(value) for value in values)
+        if key not in self.compiled.vocab:
+            raise ValueError(
+                f"inputs {values!r} are outside the compiled input_domain for {self.fn_name}"
+            )
         tok_id = self.compiled.vocab.index(key)
         X = torch.tensor([[tok_id]], dtype=torch.long)
         pred = int(self.runtime(X, num_loops=max_loops, early_stop_tol=1e-9).argmax(dim=-1)[0, 0].item())
@@ -68,6 +77,7 @@ def compile_python_function(
     Deterministically compile a plain Python function `fn(a, b, ...)` into a standard
     1-Layer PyTorch Looped Transformer!
     """
+    width = validate_width(width)
     src = textwrap.dedent(inspect.getsource(fn))
     tree = ast.parse(src)
     func_def = tree.body[0]
@@ -264,6 +274,19 @@ def compile_python_function(
         else:
             raise ValueError("Please pass `input_domain` for functions with >= 3 arguments")
 
+    normalized_domain = set()
+    for item in input_domain:
+        if len(item) != len(arg_names):
+            raise ValueError(
+                f"Each input_domain entry must contain {len(arg_names)} value(s), got {len(item)}"
+            )
+        normalized_domain.add(tuple(
+            validate_integer(value, width, signed, f"input_domain[{index}]")
+            for index, value in enumerate(item)
+        ))
+    if not normalized_domain:
+        raise ValueError("input_domain must contain at least one argument tuple")
+
     in_toks = ["_".join(str(x) for x in tup) for tup in input_domain]
     vocab = out_toks + in_toks
 
@@ -299,16 +322,43 @@ class CompiledPythonArrayFunction:
     runtime: LoopedTransformerRuntime
     code_lines: List[str]
     n_extra_scalars: int = 0
+    extra_scalar_names: Tuple[str, ...] = ()
+    max_len: int = 8
+    signed: bool = False
 
     def __call__(self, arr: Sequence[int], *extra_scalars: int, max_loops: int = 400):
         if len(extra_scalars) != self.n_extra_scalars:
-            raise ValueError(f"{self.fn_name} expects {self.n_extra_scalars} extra scalar arg(s), got {len(extra_scalars)}")
-        seq = [int(s) for s in extra_scalars] + [int(v) for v in arr]
+            raise TypeError(f"{self.fn_name} expects {self.n_extra_scalars} extra scalar arg(s), got {len(extra_scalars)}")
+        total_len = len(arr) + self.n_extra_scalars
+        if total_len > self.max_len:
+            raise ValueError(
+                f"{self.fn_name} input uses {total_len} grid positions "
+                f"({self.n_extra_scalars} scalar argument(s) and {len(arr)} array elements); "
+                f"it was compiled for max_len={self.max_len}"
+            )
+        scalars = [
+            validate_integer(value, self.width, self.signed, name)
+            for name, value in zip(self.extra_scalar_names, extra_scalars)
+        ]
+        values = [
+            validate_integer(value, self.width, self.signed, f"arr[{index}]")
+            for index, value in enumerate(arr)
+        ]
+        mask = (1 << self.width) - 1
+        seq = [value & mask for value in scalars + values]
         X = torch.tensor([seq], dtype=torch.long)
         preds = self.runtime(X, num_loops=max_loops, early_stop_tol=1e-9).argmax(dim=-1)[0].tolist()
         if self.returns_array:
-            return preds[self.n_extra_scalars:]
-        return int(preds[0])
+            result = preds[self.n_extra_scalars:]
+            if self.signed:
+                sign_bit = 1 << (self.width - 1)
+                modulus = 1 << self.width
+                result = [value - modulus if value & sign_bit else value for value in result]
+            return result
+        result = int(preds[0])
+        if self.signed and result & (1 << (self.width - 1)):
+            result -= 1 << self.width
+        return result
 
 
 def compile_python_array_function(
@@ -329,6 +379,13 @@ def compile_python_array_function(
       - `while`, `if / elif / else`, `+`, `-`, `+=`, `-=`, `==`, `!=`, `<`, `<=`, `>`, `>=`, `and`, `or`, `not`
       - `return arr` (outputs mutated array) OR `return scalar_var` (outputs scalar at token 0)
     """
+    width = validate_width(width)
+    max_len = validate_positive_int(max_len, "max_len")
+    if max_len > (1 << width):
+        raise ValueError(
+            f"max_len={max_len} exceeds the {width}-bit positional-address capacity "
+            f"({1 << width} input positions)"
+        )
     src = textwrap.dedent(inspect.getsource(fn))
     tree = ast.parse(src)
     func_def = tree.body[0]
@@ -338,6 +395,10 @@ def compile_python_array_function(
     arr_name = func_def.args.args[0].arg
     extra_scalar_args = [a.arg for a in func_def.args.args[1:]]
     n_extra = len(extra_scalar_args)
+    if max_len < n_extra:
+        raise ValueError(
+            f"max_len={max_len} cannot hold the {n_extra} scalar argument(s)"
+        )
 
     # Hoist inline `arr[idx]` reads inside expressions (e.g. `if arr[i] > best:` or `s = s + arr[i]`)
     # into explicit temporary reads `__tmp_k = arr[idx]` so users can write natural Python!
@@ -694,4 +755,7 @@ def compile_python_array_function(
         runtime=runtime,
         code_lines=code_lines,
         n_extra_scalars=n_extra,
+        extra_scalar_names=tuple(extra_scalar_args),
+        max_len=max_len,
+        signed=signed,
     )

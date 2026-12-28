@@ -24,14 +24,14 @@ pip install -e ".[minatar]"    # for MinAtar benchmark scripts
 Run the live showcase & test suite:
 ```bash
 python3 -m wsp_compiler        # compiles & runs 5 live demos
-pytest -v                      # 28/28 unit & unseen use-case tests
+pytest -v                      # full unit & use-case test suite
 ```
 
 ---
 
 ## How to Use `wsp-compiler` (Write Your Own Program)
 
-All network shapes (`d_in`, `d_out`, `d_model`, heads, FFN width, layers, LoRA rank) are **computed automatically** from your code.
+`wsp.compile` automatically dispatches supported Python functions and program objects to the appropriate compiler. MLP input/output dimensions are inferred when they are statically visible in the function; bounded integer programs still require explicit limits such as `width`, `max_len`, `coord_bits`, or `max_depth`.
 
 ### 1. Real MountainCar Fix (`@wsp.compiled_mlp`) & Parallel Splicing (`wsp.splice`)
 Any piecewise-linear Python function (`if/elif/else`, `max/min/abs`, `sum`, affine math) compiles straight into a standard `nn.Sequential` ReLU MLP. Here is our actual 3-line WeightBench `TR02-CTRL-002` MountainCar override (`0.980` score, `0.06%` edited weights):
@@ -111,6 +111,8 @@ c_bs = wsp.compile(binary_search, width=4, max_len=10)
 assert c_bs([1, 3, 5, 7, 9, 11, 13], 9) == 4
 ```
 
+For 1D array functions, `width` sets the integer bit width and `max_len` sets the total input-grid capacity. Scalar arguments are stored in grid positions too, so the largest supported array is `max_len - number_of_scalar_arguments`. Because this compiler also uses `width`-bit positions, `max_len` must not exceed `2**width`. Calls that exceed the compiled capacity or value range raise a clear `ValueError`.
+
 For recursive functions (e.g., `fib_rec`), pass `memoize=True` to enable hardware `@lru_cache` memoization via `read_match` attention (collapsing $\Theta(\phi^n)$ loops to linear $6n - 1$).
 
 ### 4. `ZeroGrad-LoRA`: Injecting Deterministic Rules into Pretrained LLMs (`0` SGD)
@@ -159,6 +161,8 @@ game_name, scores = wsp.identify(target_weights, compiled_game_zoo)
 | `wsp.prune(weights)` | Sound IBP dead-neuron certification & pruning (`D_col = 0`, `0` forward passes) | ReLU MLPs |
 | `wsp.identify(weights, zoo)` | Permutation-invariant 74-D weight-space fingerprinting (`0` forward passes) | Policy MLPs |
 | `ct.run(grid)` / `wsp.verify` / `wsp.decompile` | One-line fixed-point execution, formal verification & lossless symbolic decompilation | Compiled Looped Transformers |
+
+Use `wsp.compile` as the normal entry point for Python functions. The exported `compile_python_*` functions are lower-level frontend helpers; they are retained for advanced use.
 
 ---
 

@@ -25,6 +25,7 @@ import torch
 import torch.nn as nn
 
 from .mlp_backend import MLPCompiler, MLPAffine
+from ._validation import validate_positive_int
 
 
 # ---------------------------------------------------------------------------
@@ -305,6 +306,8 @@ def compile_python_mlp(
     standard PyTorch ReLU MLP (`nn.Sequential(Linear, ReLU, ..., Linear)`).
     Zero LLM, zero DSL, zero manual weights!
     """
+    d_in = validate_positive_int(d_in, "d_in")
+    d_out = validate_positive_int(d_out, "d_out")
     src = textwrap.dedent(inspect.getsource(fn))
     tree = ast.parse(src)
     fdef = tree.body[0]

@@ -3,7 +3,7 @@ Pure-Python Array Functions -> Exact 1-Layer Looped Transformers (Random-Access 
 
 Zero LLMs, zero DSL boilerplate, zero answer leakage!
 Literally pass normal Python functions operating on lists (`arr[i]` reads, `arr[i] = v` writes,
-`len(arr)` bounds checks, nested `while` loops) into `compile_python_array_function(fn)`!
+`len(arr)` bounds checks, nested `while` loops) into `wsp.compile(fn)`!
 """
 
 import os
@@ -12,7 +12,7 @@ import time
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from wsp_compiler.python_compiler import compile_python_array_function
+import wsp_compiler as wsp
 
 
 # --- 3 Completely Normal Python Array Functions ---
@@ -70,7 +70,7 @@ def main():
 
     # 1. find_max(arr)
     t0 = time.time()
-    m_max = compile_python_array_function(find_max, width=3, max_len=8)
+    m_max = wsp.compile(find_max, width=3, max_len=8)
     ms = (time.time() - t0) * 1000.0
     ok = 0
     for _ in range(30):
@@ -83,7 +83,7 @@ def main():
 
     # 2. reverse_array(arr)
     t0 = time.time()
-    m_rev = compile_python_array_function(reverse_array, width=3, max_len=8)
+    m_rev = wsp.compile(reverse_array, width=3, max_len=8)
     ms = (time.time() - t0) * 1000.0
     ok_r = 0
     for _ in range(30):
@@ -96,7 +96,7 @@ def main():
 
     # 3. bubble_sort(arr)
     t0 = time.time()
-    m_sort = compile_python_array_function(bubble_sort, width=3, max_len=8)
+    m_sort = wsp.compile(bubble_sort, width=3, max_len=8)
     ms = (time.time() - t0) * 1000.0
     ok_s = 0
     for _ in range(25):
