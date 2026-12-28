@@ -385,6 +385,15 @@ class Program:
         self._cur.reads_2d.append(Offset2DRead(head_name, dr, dc, field_names))
         return handle
 
+    def any_neighbor_2d(self, field: Union[str, BitRef], prefix: str = "nbr") -> Expr:
+        """Convenience helper: True iff any 4-connected neighbor (Down, Up, Left, Right) has `field == 1`."""
+        fname = field.name if isinstance(field, BitRef) else field
+        D = self.read_offset_2d(f"{prefix}_D_{fname}", +1,  0, [fname])
+        U = self.read_offset_2d(f"{prefix}_U_{fname}", -1,  0, [fname])
+        L = self.read_offset_2d(f"{prefix}_L_{fname}",  0, -1, [fname])
+        R = self.read_offset_2d(f"{prefix}_R_{fname}",  0, +1, [fname])
+        return D[fname] | U[fname] | L[fname] | R[fname]
+
     def read_offset_1d(
         self, head_name: str, delta: int, fields: Sequence[Union[str, BitRef]]
     ) -> ReadHandle:

@@ -59,20 +59,16 @@ def main():
         b = fib_rec(n - 2)
         return a + b
 
-    c_fib = wsp.compile(fib_rec, width=4, max_depth=6, memoize=True, memo_size=7)
+    c_fib = wsp.compile(fib_rec, memoize=True)
     dt = (time.perf_counter() - t0) * 1e3
     vals = [c_fib(k) for k in range(7)]
     print(f"\n[4] wsp.compile(fib_rec, memoize=True) in {dt:.1f} ms -> fib(0..6) = {vals}")
 
-    # 5. One-line 2D Flood-Fill Looped Transformer with ct.run(string_grid)!
+    # 5. One-line 2D Flood-Fill Looped Transformer with any_neighbor_2d + ct.run(string_grid)!
     prog = Program(name="flood_fill", vocab=["#", ".", "S"], geometry="2d", max_grid_size=8)
     is_open = prog.input_flag("open", [".", "S"])
     reached = prog.state("reached", init_chars=["S"])
-    D = prog.read_offset_2d("D", +1, 0, [reached])
-    U = prog.read_offset_2d("U", -1, 0, [reached])
-    L = prog.read_offset_2d("L", 0, -1, [reached])
-    R = prog.read_offset_2d("R", 0, +1, [reached])
-    prog.update(reached, reached | (is_open & (D["reached"] | U["reached"] | L["reached"] | R["reached"])))
+    prog.update(reached, reached | (is_open & prog.any_neighbor_2d(reached)))
     prog.readout("#", bias=0.5, weights={is_open: -2.0})
     prog.readout(".", bias=0.0, weights={is_open: 2.0, reached: -4.0})
     prog.readout("S", bias=0.0, weights={reached: 4.0})

@@ -53,12 +53,12 @@ def mountaincar_fix(x):
 
 spliced, rep = wsp.splice(base_rl_policy, mountaincar_fix, select="min_norm")
 
-# 2. Plain Python tree recursion with hardware @lru_cache -> Looped Transformer
+# 2. Plain Python tree recursion -> Looped Transformer (optional memoize=True)
 def fib_rec(n):
     if n <= 1: return n
     return fib_rec(n - 1) + fib_rec(n - 2)
 
-c_fib = wsp.compile(fib_rec, width=4, max_depth=6, memoize=True, memo_size=7)
+c_fib = wsp.compile(fib_rec, memoize=True)
 assert c_fib(6) == 8
 
 # 3. One-line compiled Looped Transformer execution on ASCII grids

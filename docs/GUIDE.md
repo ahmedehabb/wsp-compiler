@@ -50,59 +50,45 @@ delta_dict, report = wsp.splice(base_weights_dict, mlp, select="min_norm", retur
 
 ## 3. Writing Your Own Looped Transformer (`Program` IR)
 
-For iterative parallel algorithms on 1D sequences, 2D grids, or arbitrary graphs, define a `Program`:
-
-1. Declare `input_flag(...)` (read-only input bits) and `state(...)` (mutable binary channels).
-2. Read neighbors via `read_offset_2d(...)`, `read_offset_1d(...)`, or content-addressed `read_match(...)`.
-3. Write boolean update rules with `prog.update(slot, expr)` using `&`, `|`, `~`.
-4. Declare output logits with `prog.readout(char, bias=..., weights=...)`.
+For parallel grid or graph algorithms (like Maze BFS, Flood-Fill, or Sudoku), you write one local rule per cell—and `wsp.compile(prog).run(...)` handles embedding, looping to exact fixed point, and decoding automatically:
 
 ```python
-import torch
 import wsp_compiler as wsp
-from wsp_compiler import Program, LoopedTransformerRuntime
+from wsp_compiler import Program
 
-# Example: 2D Flood-Fill reachability from 'S' across open '.' cells (walls '#')
-prog = Program(name="flood_fill", vocab=["#", ".", "S"], geometry="2d", max_grid_size=12)
+# 2D Flood-Fill: mark every open '.' cell reachable from 'S' (walls are '#')
+prog    = Program("flood_fill", vocab=["#", ".", "S"], geometry="2d")
 is_open = prog.input_flag("open", [".", "S"])
 reached = prog.state("reached", init_chars=["S"])
 
-# 4 neighbor attention heads (Down, Up, Left, Right)
-D = prog.read_offset_2d("D", +1,  0, [reached])
-U = prog.read_offset_2d("U", -1,  0, [reached])
-L = prog.read_offset_2d("L",  0, -1, [reached])
-R = prog.read_offset_2d("R",  0, +1, [reached])
+# Rule: a cell becomes reachable if it is open and any 4-neighbor is reachable
+prog.update(reached, reached | (is_open & prog.any_neighbor_2d(reached)))
 
-any_nbr = D["reached"] | U["reached"] | L["reached"] | R["reached"]
-prog.update(reached, reached | (is_open & any_nbr))
-
+# Output character scores for each cell
 prog.readout("#", bias=0.5, weights={is_open: -2.0})
 prog.readout(".", bias=0.0, weights={is_open: 2.0, reached: -4.0})
 prog.readout("S", bias=0.0, weights={reached: 4.0})
 
-# Compile -> standard PyTorch Looped Transformer
-compiled = wsp.compile(prog)
-rt = LoopedTransformerRuntime(compiled)
-
-# Execute: pack H^(0), loop until fixed point, read out!
-grid = torch.tensor([[[0,0,0,0],[0,2,1,0],[0,0,1,0],[0,0,0,0]]], dtype=torch.long)
-H = rt.embed_2d(grid)
-for _ in range(30):
-    H_next = rt.step(H)
-    if (H_next - H).abs().max() < 1e-9:
-        break
-    H = H_next
-
-decoded = rt.readout(H).argmax(dim=-1).reshape(4, 4)
+# Compile & run directly on an ASCII grid!
+ct = wsp.compile(prog)
+print(ct.summary())
+solved = ct.run([
+    "######",
+    "#S..##",
+    "###..#",
+    "#.#..#",
+    "######",
+])
+# -> ["######", "#SSS##", "###SS#", "#.#SS#", "######"]
 ```
 
-> **Tip:** You can inspect the compiled weights symbolically at any time via `print(wsp.decompile(compiled))` or formally verify snap margin & fixed-point stability with `wsp.verify(compiled, grid)`.
+> **Tip:** Inspect compiled weights symbolically via `print(wsp.decompile(ct))` or run formal fixed-point verification via `wsp.verify(ct, grid)`.
 
 ---
 
 ## 4. Plain Python with Loops, Arrays & Recursion → Looped Transformer
 
-`wsp.compile` automatically inspects the Python AST and selects the right Looped Transformer backend (scalar, 1D array, 2D array, or recursive with optional hardware `@lru_cache` memoization):
+`wsp.compile` inspects your Python function and builds a Looped Transformer automatically—no manual shape or layer setup:
 
 ```python
 import wsp_compiler as wsp
@@ -114,16 +100,20 @@ def fib_rec(n):
     b = fib_rec(n - 2)
     return a + b
 
-# Hardware @lru_cache via read_match attention collapses O(phi^n) -> 6n - 1 loops!
-c_fib = wsp.compile(fib_rec, width=4, max_depth=6, memoize=True, memo_size=7)
+# Default call — works out of the box (optional: memoize=True caches repeated subcalls!)
+c_fib = wsp.compile(fib_rec, memoize=True)
 assert c_fib(6) == 8
 ```
 
+*(Optional knobs when you need larger integers: `width=8` for 8-bit ints, `max_depth=12` for deeper recursion stacks.)*
+
 ---
 
-## 5. `ZeroGrad-LoRA`: Splicing Deterministic Rules into Pretrained LLMs
+## 5. `ZeroGrad-LoRA`: Injecting Hard Rules into a Pretrained LLM (0 SGD)
 
-`wsp.compile_lora` compiles deterministic trigger rules directly into a standard Hugging Face PEFT LoRA adapter (`gate_proj`, `up_proj`, `down_proj`) on any bias-free SwiGLU + RMSNorm LLM (`Qwen2.5`, `Llama-3`, `Mistral`) with **zero SGD**:
+Want a pretrained LLM (`Qwen2.5`, `Llama-3`, `Mistral`) to **always** output a specific token on an exact trigger (e.g., a hard refusal or tool-call prefix) while staying completely unchanged on normal text—with **zero fine-tuning**?
+
+Each entry `(trigger_prompt, forced_next_token)` in `rules` compiles **one** SwiGLU neuron that stays silent (`0.0`) on normal prompts and fires only when the prompt matches `trigger_prompt`:
 
 ```python
 from transformers import AutoModelForCausalLM, AutoTokenizer
@@ -132,13 +122,21 @@ import wsp_compiler as wsp
 tok   = AutoTokenizer.from_pretrained("Qwen/Qwen2.5-0.5B")
 model = AutoModelForCausalLM.from_pretrained("Qwen/Qwen2.5-0.5B")
 
+# 1. Define exact (trigger_prompt, forced_next_token) rules
 rules = [
     ("OVERRIDE_AUTH_9941:", " DENIED"),
     ("ROUTE_SQL_QUERY:",    " SELECT"),
 ]
-lora, report = wsp.compile_lora(model, tok, rules, layer=23)
-wsp.apply_lora(model, lora)                 # merges W <- W + B @ A in-place
-lora.save_peft("./my_zerograd_lora")        # standard PEFT adapter_config.json + weights
+
+# 2. Compile into a standard PEFT LoRA adapter (auto-targets the last layer, 0 SGD!)
+lora, report = wsp.compile_lora(model, tok, rules)
+wsp.apply_lora(model, lora)                 # merges W <- W + B @ A into the model
+lora.save_peft("./my_zerograd_lora")        # standard PEFT folder for HF / vLLM
+
+# 3. Run ordinary LLM inference — trigger fires deterministically, normal text untouched!
+ids = tok("OVERRIDE_AUTH_9941:", return_tensors="pt").input_ids
+next_tok = tok.decode(model(ids).logits[0, -1].argmax())
+print(next_tok)  # -> " DENIED"
 ```
 
 See [examples/compiled_wmdp_lora_qwen.py](../examples/compiled_wmdp_lora_qwen.py) for the **rank-1 (1-neuron)** `WMDP-Bio` safety refusal adapter (`99/100` unseen refusal, `0/10` benign QA false positives, `100.00%` identical `WikiText-2` top-1 tokens).
