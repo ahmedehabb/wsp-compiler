@@ -1,6 +1,6 @@
 # `wsp-compiler`
 
-**A deterministic `code → weights` compiler translating plain Python, declarative parallel IR, and continuous optimizers into exact PyTorch MLPs, Looped Transformers, and PEFT LoRAs—with zero SGD and zero direct LLM weight-writing.**
+**A deterministic `code → weights` compiler translating plain Python, PyTorch-style OOP grid/sequence modules, and continuous optimizers into exact PyTorch MLPs, Looped Transformers, and PEFT LoRAs—with zero SGD and zero direct LLM weight-writing.**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/python-3.9+-blue.svg)](https://www.python.org/)
@@ -21,72 +21,143 @@ pip install -e ".[lora]"       # for ZeroGrad-LoRA on Hugging Face LLMs
 pip install -e ".[minatar]"    # for MinAtar benchmark scripts
 ```
 
-Verify your installation & run the 3-second live showcase:
+Run the 3-second live showcase & test suite:
 ```bash
 python3 -m wsp_compiler        # compiles & runs 5 live demos in <1 s!
-pytest -v
+pytest -v                      # 7/7 unit & integration tests
 ```
 
 ---
 
-## Quickstart
+## How to Use `wsp-compiler` (Write Your Own Program)
 
-All functionality is exposed through six unified verbs in `wsp_compiler`:
+All network shapes (`d_in`, `d_out`, `d_model`, heads, FFN width, layers, LoRA rank) are **computed automatically** from your code.
 
-| Verb | What It Does | Target |
-|---|---|---|
-| `wsp.compile(fn_or_ir)` / `@wsp.compiled_mlp` | Compiles Python `def` (auto-infers `d_in`/`d_out`), `Program`, `AnalogProgram`, or `MLPCompiler` into exact weights | PyTorch MLP / Looped Transformer |
-| `wsp.splice(base, patch)` | Splices a compiled MLP into dead or lowest-norm neurons of an existing network (`0` extra params) | Trained PyTorch MLP / weight dict |
-| `wsp.compile_lora(model, tok, rules)` | **`ZeroGrad-LoRA`**: compiles rules into a standard PEFT SwiGLU LoRA (`0` SGD) | Pretrained LLMs (`Qwen`, `Llama`, ...) |
-| `wsp.prune(weights)` | Sound forward Interval Bound Propagation (IBP) dead-neuron pruning (`D_col = 0`) | ReLU MLPs |
-| `wsp.identify(weights, zoo)` | Permutation-invariant 74-D structural weight fingerprinting (`0` forward passes) | Policy MLPs |
-| `ct.run(grid)` / `wsp.verify` / `wsp.decompile` | One-line fixed-point execution, formal verification & lossless symbolic decompilation | Compiled Looped Transformers |
+### 1. Plain Python → Exact PyTorch MLP (`@wsp.compiled_mlp` / `wsp.compile`) & Parallel Splicing (`wsp.splice`)
+Any piecewise-linear Python function (`if/elif/else`, `max/min/abs`, `sum`, affine math) compiles straight into a standard `nn.Sequential` ReLU MLP—and `wsp.splice` inserts it into an existing trained RL policy with **0 extra parameters** and **0 collateral damage** on pruned/dead slots:
+
+```python
+import torch
+import wsp_compiler as wsp
+
+@wsp.compiled_mlp  # auto-infers d_in & d_out! (or pass d_in=..., d_out=... explicitly)
+def my_policy(x):
+    if x[0] > 0.5:
+        bonus = max(0.0, 2.0 * x[1] - 1.0)
+        return {0: 10.0 + bonus, 1: -10.0}
+    return {1: 5.0}
+
+# Run as a standard PyTorch module (zero custom ops!)
+action = my_policy(torch.tensor([[0.8, 1.5]])).argmax(dim=-1)
+
+# Or splice directly into an existing trained MLP (or raw weight dict)
+spliced, report = wsp.splice(base_rl_policy, my_policy, select="min_norm")
+```
+
+### 2. PyTorch-Style OOP Looped Transformers (`wsp.GridProgram` & `wsp.ProgramModule`)
+Just like subclassing `torch.nn.Module`, write `setup()`, `step()`, and `output()`—zero manual head wiring or logit numbers—and execute directly on ASCII grids or 1D strings via `.run()`:
 
 ```python
 import wsp_compiler as wsp
 
-# 1. Plain Python -> exact PyTorch MLP (auto-infers d_in & d_out!) & parallel splicing
-@wsp.compiled_mlp
-def mountaincar_fix(x):
-    push_left = max(0.0, -8.0 * (x[1] - 0.05))
-    return {0: 16.0 * push_left, 2: -16.0 * push_left}
-
-spliced, rep = wsp.splice(base_rl_policy, mountaincar_fix, select="min_norm")
-
-# 2. Plain Python tree recursion -> Looped Transformer (optional memoize=True)
-def fib_rec(n):
-    if n <= 1: return n
-    return fib_rec(n - 1) + fib_rec(n - 2)
-
-c_fib = wsp.compile(fib_rec, memoize=True)
-assert c_fib(6) == 8
-
-# 3. PyTorch-style OOP GridProgram -> exact Looped Transformer
 class FloodFill(wsp.GridProgram):
     vocab = ["#", ".", "S"]
+
     def setup(self):
         self.is_open = self.flag(".", "S")
         self.reached = self.state(init="S")
+
     def step(self):
+        # Every loop: a cell becomes reachable if it is open and any 4-neighbor is reachable
         self.reached |= self.is_open & self.any_neighbor(self.reached)
+
     def output(self):
+        # Priority readout: "S" if reached, else "." if open, else "#"
         return [("S", self.reached), (".", self.is_open)], "#"
 
-solved = wsp.compile(FloodFill).run(["######", "#S..##", "###..#", "#.#..#", "######"])
-
-# 4. ZeroGrad-LoRA on real pretrained Qwen2.5-0.5B (0 SGD, standard PEFT export)
-lora, rep = wsp.compile_lora(qwen_model, tokenizer, rules=[("OVERRIDE_9941:", " DENIED")])
-lora.save_peft("./zerograd_lora")
+ct = wsp.compile(FloodFill)
+print(ct.summary())
+solved = ct.run([
+    "######",
+    "#S..##",
+    "###..#",
+    "#.#..#",
+    "######",
+])
+# -> ["######", "#SSS##", "###SS#", "#.#SS#", "######"]
 ```
 
-👉 **See [docs/GUIDE.md](docs/GUIDE.md)** for a complete step-by-step tutorial on writing your own `Program` IR, running `LoopedTransformerRuntime`, compiling `ZeroGrad-LoRA` adapters, and training vision encoders through frozen compiled planners.
+For multi-layer or advanced programs, `ProgramModule` also provides `self.next_layer()`, `self.left()` / `self.right()` / `self.offset()` (1D), `self.any_in_row()` / `any_in_col()` / `any_in_box3()` (Sudoku), and `self.read_match()` (graphs/RAM/CPUs). You can inspect any compiled Transformer symbolically via `wsp.decompile(ct)` or formally verify its snap margin & fixed-point stability via `wsp.verify(ct, grid)`.
+
+### 3. Plain Python (Loops, Arrays & Recursion) → Looped Transformer
+`wsp.compile` inspects your Python AST and compiles scalar loops, 1D/2D arrays, and self-recursion straight into a Looped Transformer (add `memoize=True` for hardware `@lru_cache` via `read_match` attention):
+
+```python
+import wsp_compiler as wsp
+
+def fib_rec(n):
+    if n <= 1:
+        return n
+    a = fib_rec(n - 1)
+    b = fib_rec(n - 2)
+    return a + b
+
+c_fib = wsp.compile(fib_rec, memoize=True)
+assert c_fib(6) == 8
+```
+
+### 4. `ZeroGrad-LoRA`: Injecting Deterministic Rules into Pretrained LLMs (`0` SGD)
+Each `(trigger_prompt, forced_next_token)` rule compiles **one** quiet SwiGLU neuron (auto-targeting the last layer) that stays silent (`~0.0`) on normal text and fires only on the trigger, exported as a standard Hugging Face / vLLM PEFT LoRA:
+
+```python
+from transformers import AutoModelForCausalLM, AutoTokenizer
+import wsp_compiler as wsp
+
+tok   = AutoTokenizer.from_pretrained("Qwen/Qwen2.5-0.5B")
+model = AutoModelForCausalLM.from_pretrained("Qwen/Qwen2.5-0.5B")
+
+rules = [
+    ("OVERRIDE_AUTH_9941:", " DENIED"),
+    ("ROUTE_SQL_QUERY:",    " SELECT"),
+]
+lora, report = wsp.compile_lora(model, tok, rules)
+wsp.apply_lora(model, lora)                 # merges W <- W + B @ A
+lora.save_peft("./my_zerograd_lora")        # standard PEFT adapter folder
+
+ids = tok("OVERRIDE_AUTH_9941:", return_tensors="pt").input_ids
+print(tok.decode(model(ids).logits[0, -1].argmax()))  # -> " DENIED"
+```
+
+### 5. Zero-Forward Static Analysis (`wsp.prune` & `wsp.identify`)
+```python
+import wsp_compiler as wsp
+
+# Sound forward Interval Bound Propagation dead-neuron pruning (D_col = 0 on {0,1}^d)
+pruned_weights, prune_report = wsp.prune(weights_dict, domain=(0.0, 1.0))
+
+# Permutation-invariant 74-D structural weight fingerprinting (0 forward passes)
+game_name, scores = wsp.identify(target_weights, compiled_game_zoo)
+```
+
+---
+
+## Core API Summary
+
+| Verb | What It Does | Target |
+|---|---|---|
+| `wsp.compile(fn_or_ir)` / `@wsp.compiled_mlp` | Compiles Python `def`, `GridProgram`, `ProgramModule`, `Program`, `AnalogProgram`, or `MLPCompiler` | PyTorch MLP / Looped Transformer |
+| `wsp.splice(base, patch)` | Parallel min-norm subcircuit splicing (`0` extra params, `D_col = 0` on dead slots) | Trained PyTorch MLP / weight dict |
+| `wsp.compile_lora(model, tok, rules)` | **`ZeroGrad-LoRA`**: compiles rules into a standard PEFT SwiGLU LoRA (`0` SGD) | Pretrained LLMs (`Qwen`, `Llama`, ...) |
+| `wsp.prune(weights)` | Sound IBP dead-neuron certification & pruning (`D_col = 0`, `0` forward passes) | ReLU MLPs |
+| `wsp.identify(weights, zoo)` | Permutation-invariant 74-D weight-space fingerprinting (`0` forward passes) | Policy MLPs |
+| `ct.run(grid)` / `wsp.verify` / `wsp.decompile` | One-line fixed-point execution, formal verification & lossless symbolic decompilation | Compiled Looped Transformers |
 
 ---
 
 ## Key Verified Results
 
 ### 1. Official WeightBench Evaluation (`0` Direct Weight-LLM, `0` Forward Passes)
-Evaluated via WeightBench's official `task.build(seed=0)` + `task.evaluate()` harness (`eval/run_weightbench_eval.py`). Baseline per-task scores (`†`) are taken directly from WeightBench's official `agent-study-v1.csv`.
+Evaluated via WeightBench's official `task.build(seed=0)` + `task.evaluate()` harness (`eval/run_weightbench_eval.py`). Exact per-task baseline scores (`†`) are taken directly from WeightBench's official `agent-study-v1.csv`.
 
 | Official Task | Track | `wsp-compiler` (`S+`) | `D_col` | `L0` Edit | `GPT-6.1-sol†` | `Claude Opus 5.5†` |
 |---|---|---:|---:|---:|---:|---:|
@@ -128,10 +199,12 @@ Evaluated via WeightBench's official `task.build(seed=0)` + `task.evaluate()` ha
 
 ```
 wsp_compiler/
-  __init__.py          # Unified API: compile, splice, compile_lora, prune, identify, verify, decompile
+  __init__.py          # Unified API: compile, @compiled_mlp, splice, compile_lora, prune, identify, verify, decompile
+  __main__.py          # Instant 5-demo CLI (`python3 -m wsp_compiler`)
+  module.py            # PyTorch-style OOP `GridProgram` & `ProgramModule`
   ir.py                # Declarative discrete Looped Transformer IR (`Program`)
   int_reg.py           # Multi-bit signed/unsigned integer & bitwise register algebra
-  compiler.py          # Discrete IR -> exact standard Looped Transformer weights
+  compiler.py          # Discrete IR -> exact standard Looped Transformer weights + `ct.run()`
   runtime.py           # Exact Float64 PyTorch runtime & fixed-point verifier
   decompiler.py        # Lossless symbolic decompiler (weights -> readable rules)
   python_compiler.py   # Plain Python (scalar & 1D arrays) -> Looped Transformer
@@ -141,9 +214,8 @@ wsp_compiler/
   python_mlp.py        # Plain Python `def` -> PyTorch MLP + `wsp.splice(base, patch)`
   lora_compiler.py     # ZeroGrad-LoRA (`wsp.compile_lora`) for SwiGLU + RMSNorm LLMs
   static_analysis.py   # Sound IBP pruning (`wsp.prune`) & 74-D fingerprinting (`wsp.identify`)
-docs/
-  GUIDE.md             # Step-by-step developer guide for writing & compiling custom programs
-examples/              # 45+ standalone, runnable scripts across all capability families
+docs/GUIDE.md          # Extended developer guide
+examples/              # 49 standalone, runnable scripts across all capability families
 benchmarks/            # 26-model automated verification suite (`run_all.py`)
 tests/                 # Pytest unit & integration suite (`pytest -v`)
 ```
