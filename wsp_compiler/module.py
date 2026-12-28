@@ -54,21 +54,55 @@ class ProgramModule:
         chars = [init] if isinstance(init, str) else list(init)
         return _PendingState(chars)
 
-    # --- Spatial / attention helpers used inside step() ---
+    # --- Spatial / attention / multi-layer helpers used inside step() ---
+    def next_layer(self) -> None:
+        """Advance to the next Transformer layer inside the repeated loop block."""
+        self._prog.next_layer()
+
     def any_neighbor(self, field: Union[str, BitRef]) -> Expr:
         """True iff any 4-connected neighbor (2D) or adjacent neighbor (1D) has `field == 1`."""
         if self.geometry == "2d":
             return self._prog.any_neighbor_2d(field)
-        fname = field.name if isinstance(field, BitRef) else field
-        L = self._prog.read_offset_1d(f"nbr_L_{fname}", -1, [fname])
-        R = self._prog.read_offset_1d(f"nbr_R_{fname}", +1, [fname])
-        return L[fname] | R[fname]
+        return self.left(field) | self.right(field)
 
     def neighbor(self, dr: int, dc: int, field: Union[str, BitRef]) -> Expr:
         """Read `field` from 2D offset `(r + dr, c + dc)`."""
         fname = field.name if isinstance(field, BitRef) else field
         h = self._prog.read_offset_2d(f"off_{dr}_{dc}_{fname}", dr, dc, [fname])
         return h[fname]
+
+    def offset(self, delta: int, field: Union[str, BitRef]) -> Expr:
+        """Read `field` from 1D sequence offset `pos + delta`."""
+        fname = field.name if isinstance(field, BitRef) else field
+        h = self._prog.read_offset_1d(f"off1d_{delta}_{fname}", delta, [fname])
+        return h[fname]
+
+    def left(self, field: Union[str, BitRef]) -> Expr:
+        """Read `field` from 1D left neighbor `pos - 1`."""
+        return self.offset(-1, field)
+
+    def right(self, field: Union[str, BitRef]) -> Expr:
+        """Read `field` from 1D right neighbor `pos + 1`."""
+        return self.offset(+1, field)
+
+    def any_in_row(self, field: Union[str, BitRef]) -> Expr:
+        """True iff any cell in the same 2D row has `field == 1`."""
+        fname = field.name if isinstance(field, BitRef) else field
+        return self._prog.read_group_2d(f"row_{fname}", "row", [fname])[fname]
+
+    def any_in_col(self, field: Union[str, BitRef]) -> Expr:
+        """True iff any cell in the same 2D column has `field == 1`."""
+        fname = field.name if isinstance(field, BitRef) else field
+        return self._prog.read_group_2d(f"col_{fname}", "col", [fname])[fname]
+
+    def any_in_box3(self, field: Union[str, BitRef]) -> Expr:
+        """True iff any cell in the same 3x3 box (e.g., Sudoku) has `field == 1`."""
+        fname = field.name if isinstance(field, BitRef) else field
+        return self._prog.read_group_2d(f"box3_{fname}", "box3", [fname])[fname]
+
+    def read_match(self, head_name: str, query_bits, key_bits, fields):
+        """Content-addressed attention head matching `query_bits == key_bits` (graphs, RAM, CPU)."""
+        return self._prog.read_match(head_name, query_bits, key_bits, fields)
 
     # --- Intercept attribute assignment so setup() registers names and step() emits updates ---
     def __setattr__(self, name: str, value):

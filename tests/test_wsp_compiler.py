@@ -225,6 +225,20 @@ def test_ergonomic_auto_infer_decorators_and_ct_run():
     ff_out = wsp.compile(FloodFill).run(["######", "#S..##", "###..#", "#.#..#", "######"])
     assert ff_out == ["######", "#SSS##", "###SS#", "#.#SS#", "######"]
 
+    # 3b. 1D ProgramModule (propagating a signal right across open '.' tokens)
+    class Signal1D(wsp.ProgramModule):
+        vocab = ["#", ".", "1"]
+        geometry = "1d"
+        def setup(self):
+            self.is_open = self.flag(".", "1")
+            self.active  = self.state(init="1")
+        def step(self):
+            self.active |= self.is_open & self.left(self.active)
+        def output(self):
+            return [("1", self.active), (".", self.is_open)], "#"
+
+    assert wsp.compile(Signal1D).run("1..#..") == "111#.."
+
     # 4. Actionable WSPCompileError on unsupported lambda
     with pytest.raises(wsp.WSPCompileError):
         wsp.compile(lambda x: x + 1)
