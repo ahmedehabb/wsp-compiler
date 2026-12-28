@@ -186,3 +186,31 @@ def test_unified_framework_prune_dict_splice_and_fingerprint():
         net_b[0].weight.zero_(); net_b[0].weight[:, 3::5] = 2.0
     best, _ = wsp.identify(net_a, {"game_a": net_a, "game_b": net_b})
     assert best == "game_a"
+
+
+def test_ergonomic_auto_infer_decorators_and_ct_run():
+    # 1. Zero-argument @wsp.compiled_mlp (auto-infers d_in=1, d_out=2)
+    @wsp.compiled_mlp
+    def my_rule(x):
+        if x[0] > 0.5:
+            return {0: 10.0, 1: -10.0}
+        return {1: 5.0}
+
+    assert int(my_rule(torch.tensor([[0.9]])).argmax()) == 0
+    assert int(my_rule(torch.tensor([[0.1]])).argmax()) == 1
+
+    # 2. One-line ct.run(string_grid) + ct.summary()
+    ct = wsp.compile(build_maze_bfs_program())
+    assert "nonzeros" in ct.summary()
+    solved = ct.run([
+        "#####",
+        "#S  #",
+        "### #",
+        "#G  #",
+        "#####",
+    ])
+    assert solved[1][2] == "o" and solved[2][3] == "o" and solved[3][2] == "o"
+
+    # 3. Actionable WSPCompileError on unsupported lambda
+    with pytest.raises(wsp.WSPCompileError):
+        wsp.compile(lambda x: x + 1)

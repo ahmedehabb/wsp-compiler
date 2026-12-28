@@ -21,8 +21,9 @@ pip install -e ".[lora]"       # for ZeroGrad-LoRA on Hugging Face LLMs
 pip install -e ".[minatar]"    # for MinAtar benchmark scripts
 ```
 
-Verify your installation:
+Verify your installation & run the 3-second live showcase:
 ```bash
+python3 -m wsp_compiler        # compiles & runs 5 live demos in <1 s!
 pytest -v
 ```
 
@@ -34,23 +35,23 @@ All functionality is exposed through six unified verbs in `wsp_compiler`:
 
 | Verb | What It Does | Target |
 |---|---|---|
-| `wsp.compile(fn_or_ir)` | Compiles Python `def`, `Program`, `AnalogProgram`, or `MLPCompiler` into exact weights | PyTorch MLP / Looped Transformer |
+| `wsp.compile(fn_or_ir)` / `@wsp.compiled_mlp` | Compiles Python `def` (auto-infers `d_in`/`d_out`), `Program`, `AnalogProgram`, or `MLPCompiler` into exact weights | PyTorch MLP / Looped Transformer |
 | `wsp.splice(base, patch)` | Splices a compiled MLP into dead or lowest-norm neurons of an existing network (`0` extra params) | Trained PyTorch MLP / weight dict |
 | `wsp.compile_lora(model, tok, rules)` | **`ZeroGrad-LoRA`**: compiles rules into a standard PEFT SwiGLU LoRA (`0` SGD) | Pretrained LLMs (`Qwen`, `Llama`, ...) |
 | `wsp.prune(weights)` | Sound forward Interval Bound Propagation (IBP) dead-neuron pruning (`D_col = 0`) | ReLU MLPs |
 | `wsp.identify(weights, zoo)` | Permutation-invariant 74-D structural weight fingerprinting (`0` forward passes) | Policy MLPs |
-| `wsp.verify` / `wsp.decompile` | Formal snap-margin & fixed-point verification + lossless symbolic decompilation | Compiled Looped Transformers |
+| `ct.run(grid)` / `wsp.verify` / `wsp.decompile` | One-line fixed-point execution, formal verification & lossless symbolic decompilation | Compiled Looped Transformers |
 
 ```python
 import wsp_compiler as wsp
 
-# 1. Plain Python -> exact PyTorch MLP & parallel splicing into a base RL policy
+# 1. Plain Python -> exact PyTorch MLP (auto-infers d_in & d_out!) & parallel splicing
+@wsp.compiled_mlp
 def mountaincar_fix(x):
     push_left = max(0.0, -8.0 * (x[1] - 0.05))
     return {0: 16.0 * push_left, 2: -16.0 * push_left}
 
-patch   = wsp.compile(mountaincar_fix, d_in=2, d_out=3)
-spliced, rep = wsp.splice(base_rl_policy, patch, select="min_norm")
+spliced, rep = wsp.splice(base_rl_policy, mountaincar_fix, select="min_norm")
 
 # 2. Plain Python tree recursion with hardware @lru_cache -> Looped Transformer
 def fib_rec(n):
@@ -60,7 +61,11 @@ def fib_rec(n):
 c_fib = wsp.compile(fib_rec, width=4, max_depth=6, memoize=True, memo_size=7)
 assert c_fib(6) == 8
 
-# 3. ZeroGrad-LoRA on real pretrained Qwen2.5-0.5B (0 SGD, standard PEFT export)
+# 3. One-line compiled Looped Transformer execution on ASCII grids
+from examples.maze_bfs import build_maze_bfs_program
+solved = wsp.compile(build_maze_bfs_program()).run(["#####", "#S  #", "### #", "#G  #", "#####"])
+
+# 4. ZeroGrad-LoRA on real pretrained Qwen2.5-0.5B (0 SGD, standard PEFT export)
 lora, rep = wsp.compile_lora(qwen_model, tokenizer, rules=[("OVERRIDE_9941:", " DENIED")])
 lora.save_peft("./zerograd_lora")
 ```

@@ -557,10 +557,69 @@ class CompiledTransformer:
         )
         return int(total)
 
+    def summary(self) -> str:
+        """One-line human-readable summary of architecture and sparsity."""
+        tot = self.total_params()
+        nz = self.nonzero_params()
+        sp = 100.0 * (1.0 - nz / max(1, tot))
+        return (
+            f"{self.name}: {len(self.layers)}L, {self.n_heads}H, D={self.d_model}, "
+            f"{nz:,}/{tot:,} nonzeros ({sp:.1f}% sparse)"
+        )
 
-# ---------------------------------------------------------------------------
-# Main Compiler Driver
-# ---------------------------------------------------------------------------
+    def run(self, inputs, num_loops: int = 64, tol: float = 1e-9, return_logits: bool = False):
+        """
+        One-line execution wrapper over `LoopedTransformerRuntime`.
+
+        Accepts:
+          - 2D list of strings (e.g. `["#####", "#S..#", "#..G#", "#####"]`) -> returns list of strings
+          - 1D string (e.g. `"abbc"`) -> returns decoded string
+          - 1D/2D/3D `torch.Tensor`, `np.ndarray`, or nested int lists -> returns decoded `torch.Tensor`
+        """
+        import torch
+        from .runtime import LoopedTransformerRuntime
+
+        rt = LoopedTransformerRuntime(self)
+        c2i = {ch: i for i, ch in enumerate(self.vocab)}
+        is_str_2d = (
+            isinstance(inputs, (list, tuple))
+            and len(inputs) > 0
+            and isinstance(inputs[0], str)
+        )
+        is_str_1d = isinstance(inputs, str)
+
+        if is_str_2d:
+            grid = torch.tensor([[c2i[c] for c in row] for row in inputs], dtype=torch.long).unsqueeze(0)
+            logits = rt.forward(grid, num_loops=num_loops, early_stop_tol=tol)
+            if return_logits:
+                return logits[0].reshape(len(inputs), len(inputs[0]), -1)
+            pred = logits[0].argmax(dim=-1).reshape(len(inputs), len(inputs[0])).tolist()
+            return ["".join(self.vocab[idx] for idx in row) for row in pred]
+
+        if is_str_1d:
+            seq = torch.tensor([[c2i[c] for c in inputs]], dtype=torch.long)
+            logits = rt.forward(seq, num_loops=num_loops, early_stop_tol=tol)
+            if return_logits:
+                return logits[0]
+            pred = logits[0].argmax(dim=-1).tolist()
+            return "".join(self.vocab[idx] for idx in pred)
+
+        x = inputs if isinstance(inputs, torch.Tensor) else torch.as_tensor(inputs, dtype=torch.long)
+        squeezed = False
+        if self.geometry == "2d" and x.ndim == 2:
+            x = x.unsqueeze(0)
+            squeezed = True
+        elif self.geometry == "1d" and x.ndim == 1:
+            x = x.unsqueeze(0)
+            squeezed = True
+
+        logits = rt.forward(x, num_loops=num_loops, early_stop_tol=tol)
+        if return_logits:
+            return logits[0] if squeezed else logits
+        pred = logits.argmax(dim=-1)
+        if self.geometry == "2d":
+            pred = pred.reshape(x.shape)
+        return pred[0] if squeezed else pred
 
 def compile_program(prog: Program) -> CompiledTransformer:
     """

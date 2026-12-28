@@ -19,6 +19,9 @@ lora = ["transformers>=4.40", "datasets>=2.18"]
 minatar = ["minatar>=1.0"]
 dev = ["pytest>=7.0"]
 
+[project.scripts]
+wsp-demo = "wsp_compiler.__main__:main"
+
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["wsp_compiler*"]

@@ -71,6 +71,43 @@ from .static_analysis import prune, fingerprint, identify
 from .lora_compiler import compile_lora, apply_lora, CompiledLoRA
 
 
+class WSPCompileError(ValueError):
+    """Actionable error raised when a Python function uses syntax outside the compiled subset."""
+
+
+def _inspect_python_mlp_hints(fdef):
+    """Detect whether a Python `def` is a piecewise-linear MLP policy and auto-infer (d_in, d_out)."""
+    import ast
+    returns_dict = False
+    has_float = False
+    max_in_idx = -1
+    max_out_key = -1
+    arg_name = fdef.args.args[0].arg if len(fdef.args.args) == 1 else None
+
+    for node in ast.walk(fdef):
+        if isinstance(node, ast.Return) and isinstance(node.value, ast.Dict):
+            returns_dict = True
+            for k in node.value.keys:
+                if isinstance(k, ast.Constant) and isinstance(k.value, int):
+                    max_out_key = max(max_out_key, k.value)
+        elif isinstance(node, ast.Constant) and isinstance(node.value, float):
+            has_float = True
+        elif (
+            arg_name is not None
+            and isinstance(node, ast.Subscript)
+            and isinstance(node.value, ast.Name)
+            and node.value.id == arg_name
+            and isinstance(node.slice, ast.Constant)
+            and isinstance(node.slice.value, int)
+        ):
+            max_in_idx = max(max_in_idx, node.slice.value)
+
+    is_mlp = returns_dict or (arg_name is not None and has_float and max_in_idx >= 0)
+    inferred_d_in = (max_in_idx + 1) if max_in_idx >= 0 else None
+    inferred_d_out = (max_out_key + 1) if max_out_key >= 0 else None
+    return is_mlp, inferred_d_in, inferred_d_out
+
+
 def compile(target, **kwargs):
     """
     Universal one-call entry point: `wsp.compile(target, **kwargs)`!
@@ -79,7 +116,8 @@ def compile(target, **kwargs):
       - `AnalogProgram` -> `compile_analog_program(target)`
       - `MLPCompiler`   -> `target.compile(**kwargs)`
       - Python `def`:
-          * `d_in` and `d_out` in kwargs -> `compile_python_mlp` (standard PyTorch ReLU MLP!)
+          * returns `{action: score}` or uses floats (or passes `d_in`/`d_out`)
+            -> `compile_python_mlp` (auto-infers `d_in` & `d_out` if omitted!)
           * calls itself (recursion)     -> `compile_python_recursive_function`
           * uses `grid[r][c]` (2D)       -> `compile_python_2d_array_function`
           * uses `arr[i]` (1D)           -> `compile_python_array_function`
@@ -92,31 +130,75 @@ def compile(target, **kwargs):
     if isinstance(target, MLPCompiler):
         return target.compile(**kwargs)
     if callable(target):
-        if "d_in" in kwargs and "d_out" in kwargs:
-            return compile_python_mlp(target, **kwargs)
         import ast, inspect, textwrap
-        src = textwrap.dedent(inspect.getsource(target))
-        tree = ast.parse(src)
-        fdef = tree.body[0]
-        assert isinstance(fdef, ast.FunctionDef)
+        try:
+            src = textwrap.dedent(inspect.getsource(target))
+            tree = ast.parse(src)
+            fdef = tree.body[0]
+        except Exception as exc:
+            raise WSPCompileError(
+                f"Could not read Python source for {target!r}. Pass a named `def` function (not a lambda or built-in)."
+            ) from exc
+        if not isinstance(fdef, ast.FunctionDef):
+            raise WSPCompileError("wsp.compile() requires a standard Python `def` function.")
+
+        is_mlp, inf_in, inf_out = _inspect_python_mlp_hints(fdef)
+        if ("d_in" in kwargs and "d_out" in kwargs) or is_mlp:
+            d_in = kwargs.pop("d_in", inf_in)
+            d_out = kwargs.pop("d_out", inf_out)
+            if d_in is None or d_out is None:
+                raise WSPCompileError(
+                    "Could not auto-infer `d_in` and `d_out` for MLP compilation. "
+                    "Pass them explicitly: `wsp.compile(fn, d_in=..., d_out=...)`."
+                )
+            return compile_python_mlp(target, d_in=d_in, d_out=d_out, **kwargs)
+
         fn_name = fdef.name
         is_recursive = any(
             isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == fn_name
             for n in ast.walk(fdef)
         )
-        if is_recursive:
-            return compile_python_recursive_function(target, **kwargs)
-        has_2d_sub = any(
-            isinstance(n, ast.Subscript) and isinstance(n.value, ast.Subscript)
-            for n in ast.walk(fdef)
-        )
-        if has_2d_sub:
-            return compile_python_2d_array_function(target, **kwargs)
-        has_1d_sub = any(isinstance(n, ast.Subscript) for n in ast.walk(fdef))
-        if has_1d_sub:
-            return compile_python_array_function(target, **kwargs)
-        return compile_python_function(target, **kwargs)
-    raise TypeError(f"wsp.compile() expects a Python function, Program, AnalogProgram, or MLPCompiler; got {type(target)}")
+        try:
+            if is_recursive:
+                return compile_python_recursive_function(target, **kwargs)
+            has_2d_sub = any(
+                isinstance(n, ast.Subscript) and isinstance(n.value, ast.Subscript)
+                for n in ast.walk(fdef)
+            )
+            if has_2d_sub:
+                return compile_python_2d_array_function(target, **kwargs)
+            has_1d_sub = any(isinstance(n, ast.Subscript) for n in ast.walk(fdef))
+            if has_1d_sub:
+                return compile_python_array_function(target, **kwargs)
+            return compile_python_function(target, **kwargs)
+        except Exception as exc:
+            raise WSPCompileError(
+                f"Failed to compile `{fn_name}`: {exc}\n"
+                "Hint: For float piecewise-linear policies returning `{action: score}`, use `wsp.compile(fn, d_in=..., d_out=...)`.\n"
+                "For Looped Transformers, use fixed-width integers (`width=4`), `if/else`, `while`, fixed arrays, or recursion (see docs/GUIDE.md)."
+            ) from exc
+    raise TypeError(
+        f"wsp.compile() expects a Python function, Program, AnalogProgram, or MLPCompiler; got {type(target)}"
+    )
+
+
+def compiled_mlp(fn=None, *, d_in=None, d_out=None, **kwargs):
+    """Decorator: `@wsp.compiled_mlp` compiles a plain Python function straight into a PyTorch MLP."""
+    def _wrap(f):
+        kw = dict(kwargs)
+        if d_in is not None:
+            kw["d_in"] = d_in
+        if d_out is not None:
+            kw["d_out"] = d_out
+        return compile(f, **kw)
+    return _wrap(fn) if fn is not None else _wrap
+
+
+def compiled_transformer(fn=None, **kwargs):
+    """Decorator: `@wsp.compiled_transformer(width=4)` compiles a Python function into a Looped Transformer."""
+    def _wrap(f):
+        return compile(f, **kwargs)
+    return _wrap(fn) if fn is not None else _wrap
 
 
 def verify(compiled: CompiledTransformer, initial_state, steps: int = 32, **kwargs) -> VerificationReport:
@@ -128,8 +210,11 @@ def verify(compiled: CompiledTransformer, initial_state, steps: int = 32, **kwar
 decompile = decompile_weights
 
 __all__ = [
-    # Core framework verbs
+    # Core framework verbs & decorators
     "compile",
+    "compiled_mlp",
+    "compiled_transformer",
+    "WSPCompileError",
     "splice",
     "compile_lora",
     "apply_lora",
