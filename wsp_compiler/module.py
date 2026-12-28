@@ -78,12 +78,24 @@ class ProgramModule:
         return h[fname]
 
     def left(self, field: Union[str, BitRef]) -> Expr:
-        """Read `field` from 1D left neighbor `pos - 1`."""
+        """Read `field` from left neighbor (`pos - 1` in 1D, `(r, c - 1)` in 2D)."""
+        if self._prog.geometry == "2d":
+            return self.neighbor(0, -1, field)
         return self.offset(-1, field)
 
     def right(self, field: Union[str, BitRef]) -> Expr:
-        """Read `field` from 1D right neighbor `pos + 1`."""
+        """Read `field` from right neighbor (`pos + 1` in 1D, `(r, c + 1)` in 2D)."""
+        if self._prog.geometry == "2d":
+            return self.neighbor(0, +1, field)
         return self.offset(+1, field)
+
+    def up(self, field: Union[str, BitRef]) -> Expr:
+        """Read `field` from 2D upper neighbor `(r - 1, c)`."""
+        return self.neighbor(-1, 0, field)
+
+    def down(self, field: Union[str, BitRef]) -> Expr:
+        """Read `field` from 2D lower neighbor `(r + 1, c)`."""
+        return self.neighbor(+1, 0, field)
 
     def any_in_row(self, field: Union[str, BitRef]) -> Expr:
         """True iff any cell in the same 2D row has `field == 1`."""

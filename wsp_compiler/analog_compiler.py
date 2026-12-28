@@ -503,10 +503,45 @@ def compile_analog_program(prog: AnalogProgram) -> dict:
 
     tot_p = sum(ly[k].size for ly in compiled_layers for k in ("WQ","WK","WV","WO","W1","b1","W2","b2"))
     nz_p = sum(int(np.count_nonzero(ly[k])) for ly in compiled_layers for k in ("WQ","WK","WV","WO","W1","b1","W2","b2"))
-    return {
+    return CompiledAnalogTransformer({
         "name": prog.name, "D": D, "slots": slots, "layers": compiled_layers,
         "params": tot_p, "nonzero": nz_p,
-    }
+    })
+
+
+class CompiledAnalogTransformer(dict):
+    """
+    Dict-compatible compiled continuous Looped Transformer returned by `compile_analog_program`.
+    Supports low-level dict access (`spec["D"]`, `spec["slots"]`, `spec["layers"]`) AND
+    high-level `.run({"input_ch": values}, steps=50)` execution!
+    """
+
+    def summary(self) -> str:
+        nz, tot = self["nonzero"], self["params"]
+        sp = 100.0 * (1.0 - nz / max(tot, 1))
+        return f"{self['name']}: {len(self['layers'])}L, D={self['D']}, {nz:,}/{tot:,} nonzeros ({sp:.1f}% sparse)"
+
+    def run(self, inputs: Union[Dict[str, Sequence[float]], np.ndarray], steps: int = 50, num_loops: Optional[int] = None) -> Union[Dict[str, np.ndarray], np.ndarray]:
+        """
+        Execute the compiled AnalogProgram.
+        - Pass a dict `{"channel_name": values}` -> returns dict `{channel_name: final_1d_array}`!
+        - Pass a raw 2D state matrix `h0` of shape `(N, D)` -> returns final `(N, D)` array.
+        """
+        loops = num_loops if num_loops is not None else steps
+        if isinstance(inputs, dict):
+            first_v = next(iter(inputs.values()))
+            n_tokens = len(first_v) if np.ndim(first_v) > 0 else 1
+            h0 = np.zeros((n_tokens, self["D"]), dtype=np.float64)
+            slots = self["slots"]
+            if "__one" in slots:
+                h0[:, slots["__one"]] = 1.0
+            for k, v in inputs.items():
+                if k not in slots:
+                    raise KeyError(f"Unknown channel '{k}'. Available channels: {sorted(slots.keys())}")
+                h0[:, slots[k]] = np.asarray(v, dtype=np.float64)
+            h_fin = run_analog_compiled(self, h0, num_loops=loops)
+            return {k: h_fin[:, idx] for k, idx in slots.items() if not k.startswith("__")}
+        return run_analog_compiled(self, np.asarray(inputs, dtype=np.float64), num_loops=loops)
 
 
 def run_analog_compiled(spec: dict, h0: np.ndarray, num_loops: int = 50) -> np.ndarray:

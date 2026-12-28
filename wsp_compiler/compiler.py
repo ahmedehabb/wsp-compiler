@@ -567,7 +567,7 @@ class CompiledTransformer:
             f"{nz:,}/{tot:,} nonzeros ({sp:.1f}% sparse)"
         )
 
-    def run(self, inputs, num_loops: int = 64, tol: float = 1e-9, return_logits: bool = False):
+    def run(self, inputs, num_loops: int = 64, tol: float = 1e-9, return_logits: bool = False, steps: Optional[int] = None):
         """
         One-line execution wrapper over `LoopedTransformerRuntime`.
 
@@ -576,6 +576,8 @@ class CompiledTransformer:
           - 1D string (e.g. `"abbc"`) -> returns decoded string
           - 1D/2D/3D `torch.Tensor`, `np.ndarray`, or nested int lists -> returns decoded `torch.Tensor`
         """
+        if steps is not None:
+            num_loops = steps
         import torch
         from .runtime import LoopedTransformerRuntime
 

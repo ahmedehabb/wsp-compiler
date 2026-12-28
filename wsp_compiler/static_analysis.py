@@ -160,24 +160,31 @@ def fingerprint(
             W3 = W3.T
 
     H, W = grid_shape
-    # Per-input-cell L2 norm -> reshape to (H, W, C)
-    cell_norm = np.linalg.norm(W1, axis=1).reshape(H, W, n_channels)
+    d_in = W1.shape[0]
     feats: List[np.ndarray] = []
 
-    # 1. Per-channel total energy (normalized)
-    ch_energy = np.linalg.norm(cell_norm.reshape(-1, n_channels), axis=0)
-    ch_energy = ch_energy / (np.linalg.norm(ch_energy) + 1e-12)
-    feats.append(ch_energy)
-
-    # 2. Per-channel row & column spatial profiles (normalized per channel)
-    for c in range(n_channels):
-        grid_c = cell_norm[:, :, c]
-        row_p = grid_c.sum(axis=1)
-        col_p = grid_c.sum(axis=0)
-        row_p = row_p / (np.linalg.norm(row_p) + 1e-12)
-        col_p = col_p / (np.linalg.norm(col_p) + 1e-12)
-        feats.append(row_p)
-        feats.append(col_p)
+    if d_in == H * W * n_channels or (H * W > 0 and d_in % (H * W) == 0):
+        C = d_in // (H * W)
+        # Per-input-cell L2 norm -> reshape to (H, W, C)
+        cell_norm = np.linalg.norm(W1, axis=1).reshape(H, W, C)
+        # 1. Per-channel total energy (normalized)
+        ch_energy = np.linalg.norm(cell_norm.reshape(-1, C), axis=0)
+        ch_energy = ch_energy / (np.linalg.norm(ch_energy) + 1e-12)
+        feats.append(ch_energy)
+        # 2. Per-channel row & column spatial profiles (normalized per channel)
+        for c in range(C):
+            grid_c = cell_norm[:, :, c]
+            row_p = grid_c.sum(axis=1)
+            col_p = grid_c.sum(axis=0)
+            row_p = row_p / (np.linalg.norm(row_p) + 1e-12)
+            col_p = col_p / (np.linalg.norm(col_p) + 1e-12)
+            feats.append(row_p)
+            feats.append(col_p)
+    else:
+        # General permutation-invariant input-neuron L2 profile for arbitrary MLPs
+        in_norm = np.linalg.norm(W1, axis=1)
+        in_norm = in_norm / (np.linalg.norm(in_norm) + 1e-12)
+        feats.append(in_norm)
 
     # 3. Output action-head weight norms + centered bias profile
     act_norm = np.linalg.norm(W3, axis=0)

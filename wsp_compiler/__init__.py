@@ -207,9 +207,21 @@ def compiled_transformer(fn=None, **kwargs):
 
 
 def verify(compiled: CompiledTransformer, initial_state, steps: int = 32, **kwargs) -> VerificationReport:
-    """Formal fixed-point & snap-margin verifier for compiled Looped Transformers."""
+    """Formal fixed-point & snap-margin verifier for compiled Looped Transformers.
+    Accepts a token tensor, a 1D string, or a 2D list of strings.
+    """
+    import torch
     rt = LoopedTransformerRuntime(compiled)
-    return rt.verify(initial_state, steps=steps, **kwargs)
+    if isinstance(initial_state, str):
+        c2i = {ch: i for i, ch in enumerate(compiled.vocab)}
+        initial_state = torch.tensor([[c2i[c] for c in initial_state]], dtype=torch.long)
+    elif isinstance(initial_state, (list, tuple)) and initial_state and isinstance(initial_state[0], str):
+        c2i = {ch: i for i, ch in enumerate(compiled.vocab)}
+        initial_state = torch.tensor(
+            [[[c2i[c] for c in row] for row in initial_state]], dtype=torch.long
+        )
+    R = kwargs.pop("R", steps)
+    return rt.verify(initial_state, R=R, **kwargs)
 
 
 decompile = decompile_weights

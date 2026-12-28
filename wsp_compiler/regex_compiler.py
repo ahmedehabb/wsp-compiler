@@ -12,7 +12,7 @@ Zero task-specific code: works for ANY regex over ANY finite alphabet and ANY in
 
 from __future__ import annotations
 from dataclasses import dataclass
-from typing import Dict, List, Set, Tuple, FrozenSet
+from typing import Dict, List, Optional, Set, Tuple, FrozenSet
 
 from .ir import Program, DisjointOr, Const
 from .compiler import compile_program, CompiledTransformer
@@ -157,11 +157,49 @@ def regex_to_dfa(pattern: str, alphabet: List[str]) -> CompiledDFA:
 # 2. Deterministic Lowering: DFA -> Exact 1-Layer Looped Transformer
 # ---------------------------------------------------------------------------
 
-def compile_regex(pattern: str, alphabet: List[str], max_len: int = 64) -> Tuple[CompiledTransformer, CompiledDFA]:
+@dataclass
+class CompiledRegex:
+    """
+    Compiled 1-Layer Looped Transformer regex matcher.
+    Supports both direct matching (`rx.match("abcbd")` / `rx("abcbd")`) AND
+    backwards-compatible tuple unpacking (`ct, dfa = wsp.compile_regex(...)`).
+    """
+    compiled: CompiledTransformer
+    dfa: CompiledDFA
+
+    def __iter__(self):
+        yield self.compiled
+        yield self.dfa
+
+    def summary(self) -> str:
+        return self.compiled.summary()
+
+    def match(self, text: str, num_loops: Optional[int] = None) -> bool:
+        import torch
+        from .runtime import LoopedTransformerRuntime
+        if len(text) == 0:
+            return self.dfa.start in self.dfa.accept
+        c2i = {ch: i for i, ch in enumerate(self.compiled.vocab)}
+        if any(ch not in c2i for ch in text):
+            return False
+        toks = torch.tensor([[c2i[ch] for ch in text]], dtype=torch.long)
+        rt = LoopedTransformerRuntime(self.compiled)
+        loops = num_loops if num_loops is not None else (len(text) + 4)
+        logits = rt.forward(toks, num_loops=loops)[0]
+        return int(logits[-1].argmax()) == 1
+
+    def __call__(self, text: str, num_loops: Optional[int] = None) -> bool:
+        return self.match(text, num_loops=num_loops)
+
+
+def compile_regex(pattern: str, alphabet: Optional[List[str]] = None, max_len: int = 64) -> CompiledRegex:
     """
     Compile ANY regular expression over `alphabet` into a 1-Layer Looped Transformer!
+    If `alphabet` is omitted, it is automatically inferred from the literal characters in `pattern`.
     Output logits at the last token: vocab[0] = REJECT, vocab[1] = ACCEPT (or argmax over accept states).
     """
+    if alphabet is None:
+        alphabet = sorted({ch for ch in pattern if ch not in "()*+|?"})
     dfa = regex_to_dfa(pattern, alphabet)
     # Use alphabet as input vocab (ensure at least 2 tokens so index 0=REJECT, 1=ACCEPT work cleanly)
     vocab = list(alphabet)
@@ -204,4 +242,4 @@ def compile_regex(pattern: str, alphabet: List[str], max_len: int = 64) -> Tuple
     for ch in vocab[2:]:
         prog.readout(ch, bias=-100.0)
 
-    return compile_program(prog), dfa
+    return CompiledRegex(compile_program(prog), dfa)

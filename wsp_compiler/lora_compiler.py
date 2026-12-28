@@ -126,6 +126,7 @@ def compile_lora(
     strength: float = 16.0,
     ridge: float = 1e-2,
     background_texts: Optional[Sequence[str]] = None,
+    layer: Optional[int] = None,
 ) -> Tuple[CompiledLoRA, Dict[str, Any]]:
     """
     Deterministically compile a list of `(trigger_prompt, target_token_str)` rules directly
@@ -133,6 +134,8 @@ def compile_lora(
 
     Zero SGD, zero gradient steps, zero synthetic training data.
     """
+    if layer is not None:
+        layer_idx = layer
     t0 = time.perf_counter()
     model.eval()
     device = next(model.parameters()).device

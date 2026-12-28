@@ -413,6 +413,42 @@ def splice(
     if b_layers[0][0].shape[0] != p_layers[0][0].shape[0] or b_layers[-1][0].shape[1] != p_layers[-1][0].shape[1]:
         raise ValueError("base_net and patch_net must have matching input and output dimensions")
 
+    # If splicing a compiled ReLU unit-ramp patch into a `tanh` base MLP,
+    # convert matched 2-ReLU unit-step pairs (ReLU(z+0.5) - ReLU(z-0.5)) into
+    # exact tanh steps 0.5 * (tanh(z) + 1) so {-1, +1} survives tanh saturation!
+    if b_layers[0][2] == "tanh" and p_layers[0][2] == "relu":
+        p_layers = [(W.copy(), b.copy(), act) for W, b, act in p_layers]
+        for L_p in range(len(p_layers) - 1):
+            if p_layers[L_p][2] != "relu":
+                continue
+            Wp, bp, _ = p_layers[L_p]
+            Wn, bn, _ = p_layers[L_p + 1]
+            used = set()
+            K_p = Wp.shape[1]
+            for j1 in range(K_p):
+                if j1 in used:
+                    continue
+                for j2 in range(j1 + 1, K_p):
+                    if j2 in used:
+                        continue
+                    if (
+                        np.allclose(Wp[:, j1], Wp[:, j2], atol=1e-6)
+                        and np.allclose(Wn[j1, :], -Wn[j2, :], atol=1e-6)
+                        and abs(abs(bp[j1] - bp[j2]) - 1.0) < 1e-4
+                    ):
+                        hi, lo = (j1, j2) if bp[j1] > bp[j2] else (j2, j1)
+                        b_mid = 0.5 * (bp[hi] + bp[lo])
+                        bp[hi] = b_mid
+                        Wp[:, lo] = 0.0
+                        bp[lo] = 0.0
+                        bn[:] += 0.5 * Wn[hi, :]
+                        Wn[hi, :] *= 0.5
+                        Wn[lo, :] = 0.0
+                        used.add(j1); used.add(j2)
+                        break
+            p_layers[L_p] = (Wp, bp, "tanh")
+            p_layers[L_p + 1] = (Wn, bn, p_layers[L_p + 1][2])
+
     # Pad patch_net with exact pass-through layers if patch_net is shallower than base_net!
     p_hid = list(p_layers[:-1])
     p_head_W, p_head_b, _ = p_layers[-1]

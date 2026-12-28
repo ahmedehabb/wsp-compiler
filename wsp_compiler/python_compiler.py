@@ -339,6 +339,63 @@ def compile_python_array_function(
     extra_scalar_args = [a.arg for a in func_def.args.args[1:]]
     n_extra = len(extra_scalar_args)
 
+    # Hoist inline `arr[idx]` reads inside expressions (e.g. `if arr[i] > best:` or `s = s + arr[i]`)
+    # into explicit temporary reads `__tmp_k = arr[idx]` so users can write natural Python!
+    _tmp_ctr = [0]
+
+    def _hoist_expr(node: ast.AST, pre: List[ast.stmt]) -> ast.AST:
+        if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name) and node.value.id == arr_name:
+            node.slice = _hoist_expr(node.slice, pre)
+            tname = f"__tmp_{_tmp_ctr[0]}"
+            _tmp_ctr[0] += 1
+            pre.append(ast.Assign(targets=[ast.Name(id=tname, ctx=ast.Store())], value=node))
+            return ast.Name(id=tname, ctx=ast.Load())
+        for field_name, val in ast.iter_fields(node):
+            if isinstance(val, ast.AST):
+                setattr(node, field_name, _hoist_expr(val, pre))
+            elif isinstance(val, list):
+                setattr(node, field_name, [_hoist_expr(x, pre) if isinstance(x, ast.AST) else x for x in val])
+        return node
+
+    def _hoist_block(stmts: List[ast.stmt]) -> List[ast.stmt]:
+        out: List[ast.stmt] = []
+        for st in stmts:
+            pre: List[ast.stmt] = []
+            if isinstance(st, ast.Assign):
+                t = st.targets[0]
+                is_direct_load = (
+                    isinstance(t, ast.Name)
+                    and isinstance(st.value, ast.Subscript)
+                    and isinstance(st.value.value, ast.Name)
+                    and st.value.value.id == arr_name
+                )
+                if not is_direct_load:
+                    st.value = _hoist_expr(st.value, pre)
+                out.extend(pre); out.append(st)
+            elif isinstance(st, ast.AugAssign):
+                st.value = _hoist_expr(st.value, pre)
+                out.extend(pre); out.append(st)
+            elif isinstance(st, ast.If):
+                st.test = _hoist_expr(st.test, pre)
+                st.body = _hoist_block(st.body)
+                st.orelse = _hoist_block(st.orelse)
+                out.extend(pre); out.append(st)
+            elif isinstance(st, ast.While):
+                st.body = _hoist_block(st.body)
+                out.append(st)
+            elif isinstance(st, ast.For):
+                st.body = _hoist_block(st.body)
+                out.append(st)
+            elif isinstance(st, ast.Return) and st.value is not None:
+                if not (isinstance(st.value, ast.Name) and st.value.id == arr_name):
+                    st.value = _hoist_expr(st.value, pre)
+                out.extend(pre); out.append(st)
+            else:
+                out.append(st)
+        return out
+
+    func_def.body = _hoist_block(func_def.body)
+
     # Discover all scalar local variables + whether function returns `arr` or a scalar
     scalar_vars: List[str] = list(extra_scalar_args)
     returns_array = False

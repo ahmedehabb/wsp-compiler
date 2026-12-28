@@ -58,6 +58,59 @@ def compile_python_2d_array_function(
     assert isinstance(func_def, ast.FunctionDef)
     grid_name = func_def.args.args[0].arg
 
+    # Hoist inline `grid[r][c]` reads inside expressions (e.g. `total = total + grid[i][i]`)
+    _tmp_ctr = [0]
+
+    def _is_grid_sub2d_ast(node: ast.AST) -> bool:
+        return (
+            isinstance(node, ast.Subscript)
+            and isinstance(node.value, ast.Subscript)
+            and isinstance(node.value.value, ast.Name)
+            and node.value.value.id == grid_name
+        )
+
+    def _hoist2d_expr(node: ast.AST, pre: List[ast.stmt]) -> ast.AST:
+        if _is_grid_sub2d_ast(node):
+            tname = f"__tmp2d_{_tmp_ctr[0]}"
+            _tmp_ctr[0] += 1
+            pre.append(ast.Assign(targets=[ast.Name(id=tname, ctx=ast.Store())], value=node))
+            return ast.Name(id=tname, ctx=ast.Load())
+        for fn_field, val in ast.iter_fields(node):
+            if isinstance(val, ast.AST):
+                setattr(node, fn_field, _hoist2d_expr(val, pre))
+            elif isinstance(val, list):
+                setattr(node, fn_field, [_hoist2d_expr(x, pre) if isinstance(x, ast.AST) else x for x in val])
+        return node
+
+    def _hoist2d_block(stmts: List[ast.stmt]) -> List[ast.stmt]:
+        out: List[ast.stmt] = []
+        for st in stmts:
+            pre: List[ast.stmt] = []
+            if isinstance(st, ast.Assign):
+                t = st.targets[0]
+                if not (isinstance(t, ast.Name) and _is_grid_sub2d_ast(st.value)):
+                    st.value = _hoist2d_expr(st.value, pre)
+                out.extend(pre); out.append(st)
+            elif isinstance(st, ast.AugAssign):
+                st.value = _hoist2d_expr(st.value, pre)
+                out.extend(pre); out.append(st)
+            elif isinstance(st, ast.If):
+                st.test = _hoist2d_expr(st.test, pre)
+                st.body = _hoist2d_block(st.body)
+                st.orelse = _hoist2d_block(st.orelse)
+                out.extend(pre); out.append(st)
+            elif isinstance(st, ast.While):
+                st.body = _hoist2d_block(st.body)
+                out.append(st)
+            elif isinstance(st, ast.For):
+                st.body = _hoist2d_block(st.body)
+                out.append(st)
+            else:
+                out.append(st)
+        return out
+
+    func_def.body = _hoist2d_block(func_def.body)
+
     scalar_vars: List[str] = []
     returns_grid = False
     for node in ast.walk(func_def):
