@@ -41,13 +41,13 @@ def main():
     print(f"\n[2] wsp.splice(base, patch): edited {rep['pct_changed']:.1f}% of weights (0 extra params)")
     print(f"    spliced([0.8, 1.5]) -> action {spliced(torch.tensor([[0.8, 1.5]])).argmax(-1).item()} (override active!)")
 
-    # 3. Sound IBP Dead-Neuron Pruning (0 forward passes, D_col = 0)
+    # 3. Sound IBP Dead-Neuron Pruning (0 forward passes, zero interference)
     rng = np.random.default_rng(0)
     W1 = rng.normal(0, 0.5, (10, 4)).astype(np.float32)
     b1 = np.array([-10, -10, -10, 0, 0, 0, 0, 0, 0, 0], dtype=np.float32)
     W2 = rng.normal(0, 0.5, (2, 10)).astype(np.float32)
     _, p_rep = wsp.prune({"W1": W1, "b1": b1, "W2": W2, "b2": np.zeros(2, dtype=np.float32)})
-    print(f"\n[3] wsp.prune(weights): certified {p_rep['total_dead']} dead neurons (D_col = 0.000, 0 fwd passes)")
+    print(f"\n[3] wsp.prune(weights): certified {p_rep['total_dead']} dead neurons (zero interference, 0 fwd passes)")
 
     # 4. Plain Python recursion with hardware @lru_cache -> Looped Transformer
     t0 = time.perf_counter()

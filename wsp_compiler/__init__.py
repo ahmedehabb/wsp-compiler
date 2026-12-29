@@ -10,11 +10,11 @@ Core framework verbs:
   - `wsp.compile(target, **kwargs)`         — Universal compiler (Python `def`, `Program`, `AnalogProgram`, `MLPCompiler`)
   - `wsp.splice(base, patch, ...)`          — Zero-interference parallel splicing into trained MLPs / weight dicts
   - `wsp.compile_lora(model, tok, rules)`   — ZeroGrad-LoRA: compile deterministic rules into SwiGLU PEFT LoRAs (0 SGD)
-  - `wsp.prune(net_or_weights, ...)`        — Sound IBP dead-neuron certification & pruning (D_col = 0)
+  - `wsp.prune(net_or_weights, ...)`        — Sound IBP dead-neuron certification & pruning (zero interference)
   - `wsp.fingerprint(weights, ...)`         — Zero-forward-pass structural weight-space fingerprinting
   - `wsp.identify(weights, library)`        — Zero-forward-pass task/game identification from raw weights
   - `wsp.verify(compiled, ...)`             — Formal fixed-point & snap-margin verification
-  - `wsp.decompile(compiled)`               — Lossless symbolic decompilation (weights -> rules)
+  - `wsp.decompile(compiled)`               — Symbolic decompilation of compiled FFN rules (weights -> rules)
 """
 
 from .ir import (
@@ -131,6 +131,14 @@ def compile(target, **kwargs):
         return compile_program(target().to_program(), **kwargs)
     if isinstance(target, Program):
         return compile_program(target, **kwargs)
+    if isinstance(target, ImperativeProgram):
+        if "vocab" not in kwargs or "init_fns" not in kwargs:
+            raise WSPCompileError(
+                "Compiling an ImperativeProgram requires `vocab=...` and `init_fns=...` keyword arguments."
+            )
+        vocab = kwargs.pop("vocab")
+        init_fns = kwargs.pop("init_fns")
+        return compile_program(target.to_looped_program(vocab=vocab, init_fns=init_fns), **kwargs)
     if isinstance(target, AnalogProgram):
         return compile_analog_program(target, **kwargs)
     if isinstance(target, MLPCompiler):
@@ -143,7 +151,8 @@ def compile(target, **kwargs):
             fdef = tree.body[0]
         except Exception as exc:
             raise WSPCompileError(
-                f"Could not read Python source for {target!r}. Pass a named `def` function (not a lambda or built-in)."
+                f"Could not read Python source for {target!r}. Pass a named `def` function "
+                "defined in a `.py` file or Jupyter cell (not a lambda, built-in, or `python -c` stdin)."
             ) from exc
         if not isinstance(fdef, ast.FunctionDef):
             raise WSPCompileError("wsp.compile() requires a standard Python `def` function.")
@@ -184,7 +193,7 @@ def compile(target, **kwargs):
                 "For Looped Transformers, use fixed-width integers (`width=4`), `if/else`, `while`, fixed arrays, or recursion (see docs/GUIDE.md)."
             ) from exc
     raise TypeError(
-        f"wsp.compile() expects a Python function, Program, AnalogProgram, or MLPCompiler; got {type(target)}"
+        f"wsp.compile() expects a Python function, Program, GridProgram, ImperativeProgram, AnalogProgram, or MLPCompiler; got {type(target)}"
     )
 
 

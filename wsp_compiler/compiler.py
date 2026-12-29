@@ -567,6 +567,10 @@ class CompiledTransformer:
             f"{nz:,}/{tot:,} nonzeros ({sp:.1f}% sparse)"
         )
 
+    def __call__(self, inputs, num_loops: int = 64, tol: float = 1e-9, return_logits: bool = False, steps: Optional[int] = None):
+        """Alias for `.run(...)` so compiled Transformers are directly callable like PyTorch models."""
+        return self.run(inputs, num_loops=num_loops, tol=tol, return_logits=return_logits, steps=steps)
+
     def run(self, inputs, num_loops: int = 64, tol: float = 1e-9, return_logits: bool = False, steps: Optional[int] = None):
         """
         One-line execution wrapper over `LoopedTransformerRuntime`.

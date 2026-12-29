@@ -29,10 +29,19 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 import torch
 
 from .ir import Program, Expr, BitRef, Const, AnyOf, DisjointOr
-from .int_reg import IntExpr, IntMux
+from .int_reg import IntExpr, IntMux, IntMin, IntMax
 from .imperative import ImperativeProgram
 from .compiler import compile_program, CompiledTransformer
 from .runtime import LoopedTransformerRuntime
+
+
+def _const_pow2(node: ast.AST) -> Optional[int]:
+    """If `node` is a positive power-of-2 integer constant 2**k, return k; else None."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, int) and not isinstance(node.value, bool):
+        v = int(node.value)
+        if v > 0 and (v & (v - 1)) == 0:
+            return v.bit_length() - 1
+    return None
 from ._validation import validate_integer, validate_positive_int, validate_width
 
 
@@ -89,11 +98,17 @@ def compile_python_function(
 
     # 1. Discover all local variables assigned anywhere in the function body
     assigned_vars: List[str] = []
+    has_tuple_assign = False
     for node in ast.walk(func_def):
         if isinstance(node, ast.Assign):
             for t in node.targets:
                 if isinstance(t, ast.Name) and t.id not in arg_names and t.id not in assigned_vars:
                     assigned_vars.append(t.id)
+                elif isinstance(t, ast.Tuple):
+                    has_tuple_assign = True
+                    for elt in t.elts:
+                        if isinstance(elt, ast.Name) and elt.id not in arg_names and elt.id not in assigned_vars:
+                            assigned_vars.append(elt.id)
         elif isinstance(node, ast.AugAssign):
             if isinstance(node.target, ast.Name) and node.target.id not in arg_names and node.target.id not in assigned_vars:
                 assigned_vars.append(node.target.id)
@@ -101,7 +116,8 @@ def compile_python_function(
             if isinstance(node.target, ast.Name) and node.target.id not in arg_names and node.target.id not in assigned_vars:
                 assigned_vars.append(node.target.id)
 
-    all_regs = list(arg_names) + assigned_vars + ["__ret"]
+    swap_regs = ["__swap0", "__swap1"] if has_tuple_assign else []
+    all_regs = list(arg_names) + assigned_vars + swap_regs + ["__ret"]
     imp = ImperativeProgram(name=f"py_{func_def.name}", width=width, registers=all_regs, output_reg="__ret")
 
     lbl_counter = [0]
@@ -140,9 +156,47 @@ def compile_python_function(
             if isinstance(node.op, ast.LShift) and isinstance(node.right, ast.Constant) and isinstance(node.right.value, int):
                 k = int(node.right.value)
                 return lambda r, a=lf, sh=k: a(r) << sh
+            if isinstance(node.op, ast.FloorDiv) and not signed:
+                k = _const_pow2(node.right)
+                if k is not None:
+                    return lambda r, a=lf, sh=k: a(r) >> sh
+            if isinstance(node.op, ast.Mod):
+                k = _const_pow2(node.right)
+                if k is not None:
+                    mask = (1 << k) - 1
+                    return lambda r, a=lf, m=mask: a(r) & IntExpr.const(m, width)
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id in ("min", "max")
+            and len(node.args) == 2
+        ):
+            af, bf = make_int_eval(node.args[0]), make_int_eval(node.args[1])
+            if node.func.id == "min":
+                return (
+                    (lambda r, a=af, b=bf: IntMux(a(r).signed_lt(b(r)), a(r), b(r)))
+                    if signed
+                    else (lambda r, a=af, b=bf: IntMin(a(r), b(r)))
+                )
+            return (
+                (lambda r, a=af, b=bf: IntMux(a(r).signed_gt(b(r)), a(r), b(r)))
+                if signed
+                else (lambda r, a=af, b=bf: IntMax(a(r), b(r)))
+            )
         raise NotImplementedError(f"Unsupported integer expression: {ast.dump(node)}")
 
     def make_bool_eval(node: ast.AST) -> Callable[[Dict[str, IntExpr]], Expr]:
+        if isinstance(node, ast.Compare) and len(node.ops) > 1:
+            parts = []
+            lhs = node.left
+            for op, rhs in zip(node.ops, node.comparators):
+                parts.append(make_bool_eval(ast.Compare(left=lhs, ops=[op], comparators=[rhs])))
+                lhs = rhs
+            def _chain(r, funcs=parts):
+                acc = funcs[0](r)
+                for f in funcs[1:]: acc = acc & f(r)
+                return acc
+            return _chain
         if isinstance(node, ast.Compare) and len(node.ops) == 1:
             lf = make_int_eval(node.left)
             rf = make_int_eval(node.comparators[0])
@@ -183,8 +237,18 @@ def compile_python_function(
     def emit_stmts(stmts: List[ast.stmt]) -> None:
         for st in stmts:
             if isinstance(st, ast.Assign):
-                assert len(st.targets) == 1 and isinstance(st.targets[0], ast.Name)
-                target = st.targets[0].id
+                assert len(st.targets) == 1
+                t = st.targets[0]
+                if isinstance(t, ast.Tuple) and isinstance(st.value, ast.Tuple) and len(t.elts) == len(st.value.elts) == 2:
+                    emit_stmts([
+                        ast.Assign(targets=[ast.Name(id="__swap0", ctx=ast.Store())], value=st.value.elts[0]),
+                        ast.Assign(targets=[ast.Name(id="__swap1", ctx=ast.Store())], value=st.value.elts[1]),
+                        ast.Assign(targets=[t.elts[0]], value=ast.Name(id="__swap0", ctx=ast.Load())),
+                        ast.Assign(targets=[t.elts[1]], value=ast.Name(id="__swap1", ctx=ast.Load())),
+                    ])
+                    continue
+                assert isinstance(t, ast.Name)
+                target = t.id
                 imp.assign(target, make_int_eval(st.value))
                 code_lines.append(f"{len(code_lines)}: {target} = {ast.unparse(st.value)}")
             elif isinstance(st, ast.AugAssign):
@@ -460,11 +524,17 @@ def compile_python_array_function(
     # Discover all scalar local variables + whether function returns `arr` or a scalar
     scalar_vars: List[str] = list(extra_scalar_args)
     returns_array = False
+    has_tuple_assign = False
     for node in ast.walk(func_def):
         if isinstance(node, ast.Assign):
             t = node.targets[0]
             if isinstance(t, ast.Name) and t.id != arr_name and t.id not in scalar_vars:
                 scalar_vars.append(t.id)
+            elif isinstance(t, ast.Tuple):
+                has_tuple_assign = True
+                for elt in t.elts:
+                    if isinstance(elt, ast.Name) and elt.id != arr_name and elt.id not in scalar_vars:
+                        scalar_vars.append(elt.id)
         elif isinstance(node, ast.AugAssign):
             if isinstance(node.target, ast.Name) and node.target.id != arr_name and node.target.id not in scalar_vars:
                 scalar_vars.append(node.target.id)
@@ -474,7 +544,8 @@ def compile_python_array_function(
         elif isinstance(node, ast.Return) and isinstance(node.value, ast.Name) and node.value.id == arr_name:
             returns_array = True
 
-    all_scalars = scalar_vars + ["__addr", "__ret"]
+    swap_regs = ["__swap0", "__swap1"] if has_tuple_assign else []
+    all_scalars = scalar_vars + swap_regs + ["__addr", "__ret"]
     n_vals = 1 << width
     vocab = [str(v) for v in range(n_vals)]
     prog = Program(name=f"py_arr_{func_def.name}", vocab=vocab, geometry="1d", max_grid_size=max_len)
@@ -526,6 +597,33 @@ def compile_python_array_function(
             if isinstance(node.op, ast.LShift) and isinstance(node.right, ast.Constant) and isinstance(node.right.value, int):
                 k = int(node.right.value)
                 return lambda r, a=lf, sh=k: a(r) << sh
+            if isinstance(node.op, ast.FloorDiv) and not signed:
+                k = _const_pow2(node.right)
+                if k is not None:
+                    return lambda r, a=lf, sh=k: a(r) >> sh
+            if isinstance(node.op, ast.Mod):
+                k = _const_pow2(node.right)
+                if k is not None:
+                    mask = (1 << k) - 1
+                    return lambda r, a=lf, m=mask: a(r) & IntExpr.const(m, width)
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id in ("min", "max")
+            and len(node.args) == 2
+        ):
+            af, bf = make_int_eval(node.args[0]), make_int_eval(node.args[1])
+            if node.func.id == "min":
+                return (
+                    (lambda r, a=af, b=bf: IntMux(a(r).signed_lt(b(r)), a(r), b(r)))
+                    if signed
+                    else (lambda r, a=af, b=bf: IntMin(a(r), b(r)))
+                )
+            return (
+                (lambda r, a=af, b=bf: IntMux(a(r).signed_gt(b(r)), a(r), b(r)))
+                if signed
+                else (lambda r, a=af, b=bf: IntMax(a(r), b(r)))
+            )
         raise NotImplementedError(f"Unsupported int expr: {ast.dump(node)}")
 
     def _is_len_arr(node: ast.AST) -> bool:
@@ -539,6 +637,17 @@ def compile_python_array_function(
         )
 
     def make_bool_eval(node: ast.AST) -> Callable[[Dict[str, IntExpr]], Expr]:
+        if isinstance(node, ast.Compare) and len(node.ops) > 1:
+            parts = []
+            lhs = node.left
+            for op, rhs in zip(node.ops, node.comparators):
+                parts.append(make_bool_eval(ast.Compare(left=lhs, ops=[op], comparators=[rhs])))
+                lhs = rhs
+            def _chain(r, funcs=parts):
+                acc = funcs[0](r)
+                for f in funcs[1:]: acc = acc & f(r)
+                return acc
+            return _chain
         if isinstance(node, ast.Compare) and len(node.ops) == 1:
             op = node.ops[0]
             if isinstance(op, ast.Lt) and _is_len_arr(node.comparators[0]):
@@ -600,7 +709,34 @@ def compile_python_array_function(
         for st in stmts:
             if isinstance(st, ast.Assign):
                 t = st.targets[0]
-                if isinstance(t, ast.Name) and isinstance(st.value, ast.Subscript) and isinstance(st.value.value, ast.Name) and st.value.value.id == arr_name:
+                if isinstance(t, ast.Tuple) and isinstance(st.value, ast.Tuple) and len(t.elts) == len(st.value.elts) == 2:
+                    emit_stmts([
+                        ast.Assign(targets=[ast.Name(id="__swap0", ctx=ast.Store())], value=st.value.elts[0]),
+                        ast.Assign(targets=[ast.Name(id="__swap1", ctx=ast.Store())], value=st.value.elts[1]),
+                        ast.Assign(targets=[t.elts[0]], value=ast.Name(id="__swap0", ctx=ast.Load())),
+                        ast.Assign(targets=[t.elts[1]], value=ast.Name(id="__swap1", ctx=ast.Load())),
+                    ])
+                elif isinstance(t, ast.Name) and _is_len_arr(st.value):
+                    # n = len(arr) -> auto-lower to `n = 0; while n < len(arr): n += 1`
+                    emit_stmts([
+                        ast.Assign(targets=[ast.Name(id=t.id, ctx=ast.Store())], value=ast.Constant(value=0)),
+                        ast.While(
+                            test=ast.Compare(
+                                left=ast.Name(id=t.id, ctx=ast.Load()),
+                                ops=[ast.Lt()],
+                                comparators=[st.value],
+                            ),
+                            body=[
+                                ast.AugAssign(
+                                    target=ast.Name(id=t.id, ctx=ast.Store()),
+                                    op=ast.Add(),
+                                    value=ast.Constant(value=1),
+                                )
+                            ],
+                            orelse=[],
+                        ),
+                    ])
+                elif isinstance(t, ast.Name) and isinstance(st.value, ast.Subscript) and isinstance(st.value.value, ast.Name) and st.value.value.id == arr_name:
                     # x = arr[idx] -> 1) __addr = idx + n_extra; 2) x = ram_val
                     insts.append({"op": "assign", "target": "__addr", "rhs": _addr_eval(st.value.slice)})
                     code_lines.append(f"{len(code_lines)}: __addr = {ast.unparse(st.value.slice)}" + (f" + {n_extra}" if n_extra else ""))

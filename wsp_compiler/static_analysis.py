@@ -4,7 +4,7 @@ Static Weight-Space Analysis & Certification (`wsp.prune`, `wsp.fingerprint`, `w
 Zero-forward-pass, 100% deterministic static analysis tools:
   1. `prune(net_or_weights, domain=(0.0, 1.0))` — Sound Interval Bound Propagation (IBP)
      dead-neuron certification and zeroing for arbitrary-depth ReLU MLPs (PyTorch
-     `nn.Sequential` or NumPy weight dicts). Guarantees D_col = 0 identically on `domain`.
+     `nn.Sequential` or NumPy weight dicts). Guarantees zero interference identically on `domain`.
   2. `fingerprint(weights)` & `identify(target_weights, library)` — Structural
      channel/spatial/action-bias weight-space fingerprinting from raw `(W1, W3)` with
      zero forward passes.
@@ -54,7 +54,7 @@ def prune(
     For any input box `x in [domain[0], domain[1]]^d_in`, computes exact layer-wise
     pre-activation bounds `[pre_lo, pre_hi]`. Any hidden neuron with `pre_hi <= 1e-9` is
     provably dead on the entire domain (`ReLU(z) == 0`), so zeroing its incoming weights,
-    bias, and outgoing weights guarantees **exact 0.0 collateral damage** (`D_col == 0`).
+    bias, and outgoing weights guarantees **exact zero interference** on untouched inputs.
 
     Accepts either:
       - `torch.nn.Sequential` (returns `(pruned_net, report)`)

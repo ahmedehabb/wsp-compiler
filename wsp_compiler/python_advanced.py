@@ -16,10 +16,18 @@ import numpy as np
 import torch
 
 from .ir import Program, Expr, Const, DisjointOr
-from .int_reg import IntExpr
+from .int_reg import IntExpr, IntMin, IntMax
 from .compiler import compile_program, CompiledTransformer
 from .runtime import LoopedTransformerRuntime
 from ._validation import validate_integer, validate_positive_int, validate_width
+
+
+def _const_pow2(node: ast.AST):
+    if isinstance(node, ast.Constant) and isinstance(node.value, int) and not isinstance(node.value, bool):
+        v = int(node.value)
+        if v > 0 and (v & (v - 1)) == 0:
+            return v.bit_length() - 1
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -190,9 +198,41 @@ def compile_python_2d_array_function(
             lf, rf = make_int_eval(node.left), make_int_eval(node.right)
             if isinstance(node.op, ast.Add): return lambda r, a=lf, b=rf: a(r) + b(r)
             if isinstance(node.op, ast.Sub): return lambda r, a=lf, b=rf: a(r) - b(r)
+            if isinstance(node.op, ast.BitAnd): return lambda r, a=lf, b=rf: a(r) & b(r)
+            if isinstance(node.op, ast.BitOr):  return lambda r, a=lf, b=rf: a(r) | b(r)
+            if isinstance(node.op, ast.BitXor): return lambda r, a=lf, b=rf: a(r) ^ b(r)
+            if isinstance(node.op, ast.RShift) and isinstance(node.right, ast.Constant) and isinstance(node.right.value, int):
+                k = int(node.right.value)
+                return lambda r, a=lf, sh=k: a(r) >> sh
+            if isinstance(node.op, ast.LShift) and isinstance(node.right, ast.Constant) and isinstance(node.right.value, int):
+                k = int(node.right.value)
+                return lambda r, a=lf, sh=k: a(r) << sh
+            if isinstance(node.op, ast.FloorDiv):
+                k = _const_pow2(node.right)
+                if k is not None:
+                    return lambda r, a=lf, sh=k: a(r) >> sh
+            if isinstance(node.op, ast.Mod):
+                k = _const_pow2(node.right)
+                if k is not None:
+                    mask = (1 << k) - 1
+                    return lambda r, a=lf, m=mask: a(r) & IntExpr.const(m, width)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ("min", "max") and len(node.args) == 2:
+            af, bf = make_int_eval(node.args[0]), make_int_eval(node.args[1])
+            return (lambda r, a=af, b=bf: IntMin(a(r), b(r))) if node.func.id == "min" else (lambda r, a=af, b=bf: IntMax(a(r), b(r)))
         raise NotImplementedError(f"Unsupported 2D int expr: {ast.dump(node)}")
 
     def make_bool_eval(node: ast.AST):
+        if isinstance(node, ast.Compare) and len(node.ops) > 1:
+            parts = []
+            lhs = node.left
+            for op, rhs in zip(node.ops, node.comparators):
+                parts.append(make_bool_eval(ast.Compare(left=lhs, ops=[op], comparators=[rhs])))
+                lhs = rhs
+            def _chain(r, funcs=parts):
+                acc = funcs[0](r)
+                for f in funcs[1:]: acc = acc & f(r)
+                return acc
+            return _chain
         if isinstance(node, ast.Compare) and len(node.ops) == 1:
             lf, rf = make_int_eval(node.left), make_int_eval(node.comparators[0])
             op = node.ops[0]
@@ -202,6 +242,23 @@ def compile_python_2d_array_function(
             if isinstance(op, ast.LtE):   return lambda r, a=lf, b=rf: a(r) <= b(r)
             if isinstance(op, ast.Gt):    return lambda r, a=lf, b=rf: a(r) > b(r)
             if isinstance(op, ast.GtE):   return lambda r, a=lf, b=rf: a(r) >= b(r)
+        if isinstance(node, ast.BoolOp):
+            fs = [make_bool_eval(v) for v in node.values]
+            if isinstance(node.op, ast.And):
+                def _and(r, funcs=fs):
+                    acc = funcs[0](r)
+                    for f in funcs[1:]: acc = acc & f(r)
+                    return acc
+                return _and
+            if isinstance(node.op, ast.Or):
+                def _or(r, funcs=fs):
+                    acc = funcs[0](r)
+                    for f in funcs[1:]: acc = acc | f(r)
+                    return acc
+                return _or
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+            cf = make_bool_eval(node.operand)
+            return lambda r, f=cf: ~f(r)
         raise NotImplementedError(f"Unsupported 2D bool expr: {ast.dump(node)}")
 
     halt_lbl = fresh_lbl("halt")
@@ -434,9 +491,41 @@ def compile_python_recursive_function(
             lf, rf = make_int_eval(node.left), make_int_eval(node.right)
             if isinstance(node.op, ast.Add): return lambda r, a=lf, b=rf: a(r) + b(r)
             if isinstance(node.op, ast.Sub): return lambda r, a=lf, b=rf: a(r) - b(r)
+            if isinstance(node.op, ast.BitAnd): return lambda r, a=lf, b=rf: a(r) & b(r)
+            if isinstance(node.op, ast.BitOr):  return lambda r, a=lf, b=rf: a(r) | b(r)
+            if isinstance(node.op, ast.BitXor): return lambda r, a=lf, b=rf: a(r) ^ b(r)
+            if isinstance(node.op, ast.RShift) and isinstance(node.right, ast.Constant) and isinstance(node.right.value, int):
+                k = int(node.right.value)
+                return lambda r, a=lf, sh=k: a(r) >> sh
+            if isinstance(node.op, ast.LShift) and isinstance(node.right, ast.Constant) and isinstance(node.right.value, int):
+                k = int(node.right.value)
+                return lambda r, a=lf, sh=k: a(r) << sh
+            if isinstance(node.op, ast.FloorDiv):
+                k = _const_pow2(node.right)
+                if k is not None:
+                    return lambda r, a=lf, sh=k: a(r) >> sh
+            if isinstance(node.op, ast.Mod):
+                k = _const_pow2(node.right)
+                if k is not None:
+                    mask = (1 << k) - 1
+                    return lambda r, a=lf, m=mask: a(r) & IntExpr.const(m, width)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ("min", "max") and len(node.args) == 2:
+            af, bf = make_int_eval(node.args[0]), make_int_eval(node.args[1])
+            return (lambda r, a=af, b=bf: IntMin(a(r), b(r))) if node.func.id == "min" else (lambda r, a=af, b=bf: IntMax(a(r), b(r)))
         raise NotImplementedError(ast.dump(node))
 
     def make_bool_eval(node: ast.AST):
+        if isinstance(node, ast.Compare) and len(node.ops) > 1:
+            parts = []
+            lhs = node.left
+            for op, rhs in zip(node.ops, node.comparators):
+                parts.append(make_bool_eval(ast.Compare(left=lhs, ops=[op], comparators=[rhs])))
+                lhs = rhs
+            def _chain(r, funcs=parts):
+                acc = funcs[0](r)
+                for f in funcs[1:]: acc = acc & f(r)
+                return acc
+            return _chain
         if isinstance(node, ast.Compare) and len(node.ops) == 1:
             lf, rf = make_int_eval(node.left), make_int_eval(node.comparators[0])
             op = node.ops[0]
@@ -446,6 +535,23 @@ def compile_python_recursive_function(
             if isinstance(op, ast.LtE):   return lambda r, a=lf, b=rf: a(r) <= b(r)
             if isinstance(op, ast.Gt):    return lambda r, a=lf, b=rf: a(r) > b(r)
             if isinstance(op, ast.GtE):   return lambda r, a=lf, b=rf: a(r) >= b(r)
+        if isinstance(node, ast.BoolOp):
+            fs = [make_bool_eval(v) for v in node.values]
+            if isinstance(node.op, ast.And):
+                def _and(r, funcs=fs):
+                    acc = funcs[0](r)
+                    for f in funcs[1:]: acc = acc & f(r)
+                    return acc
+                return _and
+            if isinstance(node.op, ast.Or):
+                def _or(r, funcs=fs):
+                    acc = funcs[0](r)
+                    for f in funcs[1:]: acc = acc | f(r)
+                    return acc
+                return _or
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+            cf = make_bool_eval(node.operand)
+            return lambda r, f=cf: ~f(r)
         raise NotImplementedError(ast.dump(node))
 
     call_sites: List[dict] = []

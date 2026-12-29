@@ -32,7 +32,7 @@ action = logits.argmax(dim=-1)
 
 ## 2. Parallel Subcircuit Splicing (`wsp.splice`)
 
-To inject a compiled rule into an **existing trained MLP** (either a `torch.nn.Sequential` or a raw NumPy/PyTorch weight dictionary) with zero extra parameters and zero collateral damage on pruned/dead slots:
+To inject a compiled rule into an **existing trained MLP** (either a `torch.nn.Sequential` or a raw NumPy/PyTorch weight dictionary) with zero extra parameters and zero interference on pruned/dead slots:
 
 ```python
 spliced_net, report = wsp.splice(
@@ -72,10 +72,10 @@ class FloodFill(wsp.GridProgram):
         # Priority readout: "S" if reached, else "." if open, else "#"
         return [("S", self.reached), (".", self.is_open)], "#"
 
-# Compile & run directly on an ASCII grid!
+# Compile & call directly on an ASCII grid (`ct(grid)` or `ct.run(grid)`)!
 ct = wsp.compile(FloodFill)
 print(ct.summary())
-solved = ct.run([
+solved = ct([
     "######",
     "#S..##",
     "###..#",
@@ -85,7 +85,7 @@ solved = ct.run([
 # -> ["######", "#SSS##", "###SS#", "#.#SS#", "######"]
 ```
 
-> **Tip:** Inspect compiled weights symbolically via `print(wsp.decompile(ct))` or formally verify snap margin & fixed-point stability via `wsp.verify(ct, grid)`. For multi-layer or content-addressed (`read_match`) programs, use the lower-level `Program` IR directly (see `examples/`).
+> **Tip:** `GridProgram` / `ProgramModule` also expose `self.neighbors_4(...)`, `self.neighbors_8(...)` (e.g., Game of Life), `self.global_any(...)`, `self.int_state(width=...)`, and `self.read_match(...)`. Inspect compiled weights symbolically via `print(wsp.decompile(ct))` or verify snap margin & fixed-point stability via `wsp.verify(ct, grid)`. For custom multi-layer circuits, you can also use the lower-level `Program` API directly (see `examples/`).
 
 ---
 
@@ -158,7 +158,7 @@ See [examples/compiled_wmdp_lora_qwen.py](../examples/compiled_wmdp_lora_qwen.py
 ```python
 import wsp_compiler as wsp
 
-# Sound IBP dead-neuron pruning on {0,1}^d (guarantees D_col = 0, 0 forward passes)
+# Sound IBP dead-neuron pruning on {0,1}^d (guarantees zero interference, 0 forward passes)
 pruned_weights, prune_report = wsp.prune(weights_dict, domain=(0.0, 1.0))
 
 # Permutation-invariant weight-space fingerprinting & task identification

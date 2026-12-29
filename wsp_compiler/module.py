@@ -11,8 +11,9 @@ Compiles directly to the exact same formally verified `CompiledTransformer` via 
 """
 
 from __future__ import annotations
-from typing import List, Optional, Sequence, Tuple, Union
+from typing import Callable, List, Optional, Sequence, Tuple, Union
 from .ir import Program, BitRef, Expr
+from .int_reg import IntExpr
 
 
 class _PendingFlag:
@@ -25,6 +26,12 @@ class _PendingState:
         self.init_chars = list(init_chars)
 
 
+class _PendingIntState:
+    def __init__(self, width: int, init_fn: Optional[Callable[[str], int]] = None):
+        self.width = width
+        self.init_fn = init_fn
+
+
 class ProgramModule:
     """Base OOP class for declarative Looped Transformer programs (1D or 2D)."""
 
@@ -35,6 +42,7 @@ class ProgramModule:
     def __init__(self, max_grid_size: Optional[int] = None):
         object.__setattr__(self, "_building_step", False)
         object.__setattr__(self, "_state_refs", {})
+        object.__setattr__(self, "_int_state_refs", {})
         gsize = max_grid_size if max_grid_size is not None else self.max_grid_size
         prog = Program(
             name=self.__class__.__name__.lower(),
@@ -54,10 +62,34 @@ class ProgramModule:
         chars = [init] if isinstance(init, str) else list(init)
         return _PendingState(chars)
 
+    def int_state(self, width: int, init_fn: Optional[Callable[[str], int]] = None) -> _PendingIntState:
+        """Declare a mutable `width`-bit integer state register (usable with `+`, `-`, `<`, `==`)."""
+        return _PendingIntState(width=width, init_fn=init_fn)
+
+    def enable_pos_bits(self, width: int = 4):
+        """Enable 1D binary positional index channels on this module."""
+        return self._prog.enable_pos_bits(width=width)
+
+    def enable_pos_bits_2d(self, width: int = 4):
+        """Enable 2D binary `(row, col)` positional index channels on this module."""
+        return self._prog.enable_pos_bits_2d(width=width)
+
     # --- Spatial / attention / multi-layer helpers used inside step() ---
     def next_layer(self) -> None:
         """Advance to the next Transformer layer inside the repeated loop block."""
         self._prog.next_layer()
+
+    def neighbors_4(self, fields: Sequence[Union[str, BitRef]]):
+        """Return `(D, U, L, R)` 4-connected neighbor readers for `fields`."""
+        return self._prog.neighbors_4(fields)
+
+    def neighbors_8(self, fields: Sequence[Union[str, BitRef]]):
+        """Return all 8 Moore-neighborhood readers for `fields` (e.g., Conway's Game of Life)."""
+        return self._prog.neighbors_8(fields)
+
+    def global_any(self, name: str, cond: Union[str, BitRef], fields: Optional[Sequence[Union[str, BitRef]]] = None):
+        """Global broadcast / OR-reduction attention head over tokens where `cond == 1`."""
+        return self._prog.read_global_any(name, cond, fields=fields)
 
     def any_neighbor(self, field: Union[str, BitRef]) -> Expr:
         """True iff any 4-connected neighbor (2D) or adjacent neighbor (1D) has `field == 1`."""
@@ -123,6 +155,7 @@ class ProgramModule:
             return
         prog: Program = object.__getattribute__(self, "_prog")
         state_refs = object.__getattribute__(self, "_state_refs")
+        int_state_refs = object.__getattribute__(self, "_int_state_refs")
         in_step = object.__getattribute__(self, "_building_step")
 
         if isinstance(value, _PendingFlag):
@@ -134,8 +167,16 @@ class ProgramModule:
             state_refs[name] = ref
             object.__setattr__(self, name, ref)
             return
+        if isinstance(value, _PendingIntState):
+            ref = prog.int_state(name, width=value.width, init_fn=value.init_fn)
+            int_state_refs[name] = ref
+            object.__setattr__(self, name, ref)
+            return
         if in_step and name in state_refs and isinstance(value, Expr):
             prog.update(state_refs[name], value)
+            return
+        if in_step and name in int_state_refs and isinstance(value, IntExpr):
+            prog.update_int(int_state_refs[name], value)
             return
         object.__setattr__(self, name, value)
 
