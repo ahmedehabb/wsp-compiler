@@ -85,7 +85,7 @@ solved = ct([
 # -> ["######", "#SSS##", "###SS#", "#.#SS#", "######"]
 ```
 
-> **Tip:** `GridProgram` / `ProgramModule` also expose `self.neighbors_4(...)`, `self.neighbors_8(...)` (e.g., Game of Life), `self.global_any(...)`, `self.int_state(width=...)`, and `self.read_match(...)`. Inspect compiled weights symbolically via `print(wsp.decompile(ct))` or verify snap margin & fixed-point stability via `wsp.verify(ct, grid)`. For custom multi-layer circuits, you can also use the lower-level `Program` API directly (see `examples/`).
+> **Tip:** `GridProgram` / `ProgramModule` also expose `self.neighbors_4(...)`, `self.neighbors_8(...)` (e.g., Game of Life), `self.global_any(...)`, `self.int_state(width=...)`, `self.read_match(...)`, and `wsp.select([(c1, v1), ...], default=v0)`. Export any compiled Transformer as a pure PyTorch `nn.Module` via `ct.to_pytorch()`, persist it with `ct.save("model.pt")` / `wsp.CompiledTransformer.load("model.pt")`, inspect its compiled FFN rules via `print(wsp.decompile(ct))`, or verify snap margin & fixed-point stability via `wsp.verify(ct, grid)`.
 
 ---
 

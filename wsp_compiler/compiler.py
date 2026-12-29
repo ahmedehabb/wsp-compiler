@@ -567,6 +567,30 @@ class CompiledTransformer:
             f"{nz:,}/{tot:,} nonzeros ({sp:.1f}% sparse)"
         )
 
+    def to_pytorch(self, dtype=None):
+        """Return a standard PyTorch `nn.Module` (`LoopedTransformerRuntime`) holding these exact weights."""
+        import torch
+        from .runtime import LoopedTransformerRuntime
+        return LoopedTransformerRuntime(self, dtype=dtype or torch.float64)
+
+    def save(self, path: str) -> None:
+        """Save this compiled Looped Transformer to disk (`.pt`) for later reload via `CompiledTransformer.load`."""
+        from dataclasses import asdict
+        import torch
+        torch.save(asdict(self), path)
+
+    @classmethod
+    def load(cls, path: str) -> "CompiledTransformer":
+        """Load a compiled Looped Transformer previously saved with `.save(path)`."""
+        import torch
+        try:
+            d = torch.load(path, map_location="cpu", weights_only=False)
+        except TypeError:
+            d = torch.load(path, map_location="cpu")
+        d = dict(d)
+        d["layers"] = [CompiledLayer(**ld) for ld in d["layers"]]
+        return cls(**d)
+
     def __call__(self, inputs, num_loops: int = 64, tol: float = 1e-9, return_logits: bool = False, steps: Optional[int] = None):
         """Alias for `.run(...)` so compiled Transformers are directly callable like PyTorch models."""
         return self.run(inputs, num_loops=num_loops, tol=tol, return_logits=return_logits, steps=steps)

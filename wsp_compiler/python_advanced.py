@@ -19,15 +19,8 @@ from .ir import Program, Expr, Const, DisjointOr
 from .int_reg import IntExpr, IntMin, IntMax
 from .compiler import compile_program, CompiledTransformer
 from .runtime import LoopedTransformerRuntime
+from .python_compiler import _const_pow2, _const_int, _mul_const_int
 from ._validation import validate_integer, validate_positive_int, validate_width
-
-
-def _const_pow2(node: ast.AST):
-    if isinstance(node, ast.Constant) and isinstance(node.value, int) and not isinstance(node.value, bool):
-        v = int(node.value)
-        if v > 0 and (v & (v - 1)) == 0:
-            return v.bit_length() - 1
-    return None
 
 
 # ---------------------------------------------------------------------------
@@ -216,6 +209,13 @@ def compile_python_2d_array_function(
                 if k is not None:
                     mask = (1 << k) - 1
                     return lambda r, a=lf, m=mask: a(r) & IntExpr.const(m, width)
+            if isinstance(node.op, ast.Mult):
+                c_r = _const_int(node.right)
+                if c_r is not None:
+                    return lambda r, a=lf, c=c_r: _mul_const_int(a(r), c, width)
+                c_l = _const_int(node.left)
+                if c_l is not None:
+                    return lambda r, b=rf, c=c_l: _mul_const_int(b(r), c, width)
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ("min", "max") and len(node.args) == 2:
             af, bf = make_int_eval(node.args[0]), make_int_eval(node.args[1])
             return (lambda r, a=af, b=bf: IntMin(a(r), b(r))) if node.func.id == "min" else (lambda r, a=af, b=bf: IntMax(a(r), b(r)))
@@ -509,6 +509,13 @@ def compile_python_recursive_function(
                 if k is not None:
                     mask = (1 << k) - 1
                     return lambda r, a=lf, m=mask: a(r) & IntExpr.const(m, width)
+            if isinstance(node.op, ast.Mult):
+                c_r = _const_int(node.right)
+                if c_r is not None:
+                    return lambda r, a=lf, c=c_r: _mul_const_int(a(r), c, width)
+                c_l = _const_int(node.left)
+                if c_l is not None:
+                    return lambda r, b=rf, c=c_l: _mul_const_int(b(r), c, width)
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ("min", "max") and len(node.args) == 2:
             af, bf = make_int_eval(node.args[0]), make_int_eval(node.args[1])
             return (lambda r, a=af, b=bf: IntMin(a(r), b(r))) if node.func.id == "min" else (lambda r, a=af, b=bf: IntMax(a(r), b(r)))

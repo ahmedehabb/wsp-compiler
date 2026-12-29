@@ -59,6 +59,7 @@ from .analog_compiler import (
     AnalogProgram,
     FloatExpr,
     FloatRef,
+    FloatVec,
     compile_analog_program,
     run_analog_compiled,
     square,
@@ -234,6 +235,24 @@ def verify(compiled: CompiledTransformer, initial_state, steps: int = 32, **kwar
     return rt.verify(initial_state, R=R, **kwargs)
 
 
+def select(cases, default):
+    """Priority `if/elif/else` selector for binary `Expr` or `IntExpr` (replaces nested `Mux` calls).
+
+    Example: `wsp.select([(cond1, val1), (cond2, val2)], default=val0)`
+    """
+    acc = default
+    is_int = isinstance(default, IntExpr) or any(isinstance(v, IntExpr) for _, v in cases)
+    for cond, val in reversed(cases):
+        if is_int:
+            width = acc.width if isinstance(acc, IntExpr) else val.width
+            v_expr = val if isinstance(val, IntExpr) else IntExpr.const(int(val), width)
+            a_expr = acc if isinstance(acc, IntExpr) else IntExpr.const(int(acc), width)
+            acc = IntMux(cond, v_expr, a_expr)
+        else:
+            acc = Mux(cond, val, acc)
+    return acc
+
+
 decompile = decompile_weights
 
 __all__ = [
@@ -263,6 +282,7 @@ __all__ = [
     "AnyOf",
     "AllOf",
     "Mux",
+    "select",
     "IntExpr",
     "IntMux",
     "IntMin",
@@ -276,6 +296,7 @@ __all__ = [
     "AnalogProgram",
     "FloatExpr",
     "FloatRef",
+    "FloatVec",
     "compile_analog_program",
     "run_analog_compiled",
     "square",

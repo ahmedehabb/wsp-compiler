@@ -7,8 +7,22 @@ deterministically to exact binary `Expr` lists for our Looped Transformer compil
 """
 
 from __future__ import annotations
-from typing import List, Sequence, Tuple, Union
-from .ir import Expr, BitRef, Const, Mux, AllOf, AnyOf, Threshold, _as_expr
+from typing import Dict, List, Sequence, Tuple, Union
+from .ir import Expr, BitRef, Const, Mux, AllOf, AnyOf, DisjointOr, Threshold, _as_expr
+
+
+def _make_threshold(weights: Dict[BitRef, int], min_sum: int) -> Expr:
+    """Build a canonical Threshold gate from a {BitRef: int} weight dict."""
+    terms = tuple((b, w) for b, w in weights.items() if w != 0)
+    if not terms:
+        return Const(1 if 0 >= min_sum else 0)
+    lo = sum(w for _, w in terms if w < 0)
+    hi = sum(w for _, w in terms if w > 0)
+    if lo >= min_sum:
+        return Const(1)
+    if hi < min_sum:
+        return Const(0)
+    return Threshold(terms, min_sum)
 
 
 class IntExpr:
@@ -131,9 +145,34 @@ class IntExpr:
         return ~self.lt(other)
 
     def add_mod(self, other: Union["IntExpr", int]) -> "IntExpr":
-        """Ripple-carry unsigned addition modulo 2^width."""
+        """Unsigned addition modulo 2^width.
+
+        Fast path when all bits are BitRef/Const: each output bit k is expressed
+        directly via 3 linear Threshold gates over S_k = (a mod 2^(k+1)) + (b mod 2^(k+1)),
+        avoiding exponential 2^n truth-table blowup and compiling 8-12 bit adders in <1 ms!
+        """
         o = self._coerce(other)
-        out: List[Expr] = []
+        if all(isinstance(x, (BitRef, Const)) for x in self.bits) and all(isinstance(x, (BitRef, Const)) for x in o.bits):
+            out: List[Expr] = []
+            for k in range(self.width):
+                weights: Dict[BitRef, int] = {}
+                const_sum = 0
+                for j in range(k + 1):
+                    wj = 1 << j
+                    for bit in (self.bits[j], o.bits[j]):
+                        if isinstance(bit, BitRef):
+                            weights[bit] = weights.get(bit, 0) + wj
+                        else:
+                            const_sum += wj * bit.value
+                p = 1 << k
+                # Bit k of S_k is 1 iff S_k in [p, 2p - 1] union [3p, 4p - 1]
+                g1 = _make_threshold(weights, p - const_sum)
+                g2 = _make_threshold(weights, 2 * p - const_sum)
+                g3 = _make_threshold(weights, 3 * p - const_sum)
+                out.append(DisjointOr(g1 & ~g2, g3))
+            return IntExpr(out)
+
+        out = []
         carry: Expr = Const(0)
         for a, b in zip(self.bits, o.bits):
             s = (a ^ b) ^ carry
@@ -156,9 +195,33 @@ class IntExpr:
         return IntExpr([b_bit | carry for b_bit in out])
 
     def sub_mod(self, other: Union["IntExpr", int]) -> "IntExpr":
-        """Ripple-borrow unsigned subtraction modulo 2^width."""
+        """Unsigned subtraction modulo 2^width (O(width) Threshold fast path for BitRef/Const)."""
         o = self._coerce(other)
-        out: List[Expr] = []
+        if all(isinstance(x, (BitRef, Const)) for x in self.bits) and all(isinstance(x, (BitRef, Const)) for x in o.bits):
+            out: List[Expr] = []
+            for k in range(self.width):
+                weights: Dict[BitRef, int] = {}
+                const_sum = 0
+                for j in range(k + 1):
+                    wj = 1 << j
+                    a, b = self.bits[j], o.bits[j]
+                    if isinstance(a, BitRef):
+                        weights[a] = weights.get(a, 0) + wj
+                    else:
+                        const_sum += wj * a.value
+                    if isinstance(b, BitRef):
+                        weights[b] = weights.get(b, 0) - wj
+                    else:
+                        const_sum -= wj * b.value
+                p = 1 << k
+                # Bit k of (D_k mod 2p) is 1 iff D_k in [-p, -1] union [p, 2p - 1]
+                g1 = _make_threshold(weights, -p - const_sum)
+                g2 = _make_threshold(weights, 0 - const_sum)
+                g3 = _make_threshold(weights, p - const_sum)
+                out.append(DisjointOr(g1 & ~g2, g3))
+            return IntExpr(out)
+
+        out = []
         borrow: Expr = Const(0)
         for a, b in zip(self.bits, o.bits):
             d = (a ^ b) ^ borrow

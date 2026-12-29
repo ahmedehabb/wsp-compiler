@@ -121,37 +121,52 @@ class _PyMLPLowerer:
                 raise ValueError("Division only supported by a constant scalar")
             raise ValueError(f"Unsupported binary op: {ast.dump(node)}")
 
+        if isinstance(node, ast.IfExp):
+            c = self.eval_cond(node.test)
+            vt = self._to_affine(self.eval_expr(node.body))
+            ve = self._to_affine(self.eval_expr(node.orelse))
+            return self.m.gate(c, vt, M=50.0) + self.m.gate(1.0 - c, ve, M=50.0)
+
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
             fname = node.func.id
             if fname == "abs" and len(node.args) == 1:
                 v = self._to_affine(self.eval_expr(node.args[0]))
                 return self.m.relu(v) + self.m.relu(-v)
 
-            if fname == "max" and len(node.args) == 2:
-                a = self.eval_expr(node.args[0])
-                b = self.eval_expr(node.args[1])
-                if isinstance(a, (int, float)) and abs(float(a)) < 1e-12:
-                    return self.m.relu(self._to_affine(b))
-                if isinstance(b, (int, float)) and abs(float(b)) < 1e-12:
-                    return self.m.relu(self._to_affine(a))
-                # General max(a, b) = b + ReLU(a - b)
-                return b + self.m.relu(self._to_affine(a - b))
-
-            if fname == "min" and len(node.args) == 2:
-                a = self.eval_expr(node.args[0])
-                b = self.eval_expr(node.args[1])
-                # General min(a, b) = a - ReLU(a - b)
-                return a - self.m.relu(self._to_affine(a - b))
-
-            if fname == "sum" and len(node.args) == 1 and isinstance(node.args[0], ast.GeneratorExp):
-                gen = node.args[0]
-                acc: Union[MLPAffine, float] = 0.0
-                for env_bind in self._unroll_generators(gen.generators, 0):
-                    saved = dict(self.const_env)
-                    self.const_env.update(env_bind)
-                    acc = acc + self.eval_expr(gen.elt)
-                    self.const_env = saved
+            if fname == "max" and len(node.args) >= 2:
+                acc = self.eval_expr(node.args[0])
+                for arg in node.args[1:]:
+                    b = self.eval_expr(arg)
+                    if isinstance(acc, (int, float)) and abs(float(acc)) < 1e-12:
+                        acc = self.m.relu(self._to_affine(b))
+                    elif isinstance(b, (int, float)) and abs(float(b)) < 1e-12:
+                        acc = self.m.relu(self._to_affine(acc))
+                    else:
+                        acc = b + self.m.relu(self._to_affine(acc - b))
                 return acc
+
+            if fname == "min" and len(node.args) >= 2:
+                acc = self.eval_expr(node.args[0])
+                for arg in node.args[1:]:
+                    b = self.eval_expr(arg)
+                    acc = acc - self.m.relu(self._to_affine(acc - b))
+                return acc
+
+            if fname == "sum" and len(node.args) == 1:
+                arg0 = node.args[0]
+                if isinstance(arg0, ast.GeneratorExp):
+                    acc: Union[MLPAffine, float] = 0.0
+                    for env_bind in self._unroll_generators(arg0.generators, 0):
+                        saved = dict(self.const_env)
+                        self.const_env.update(env_bind)
+                        acc = acc + self.eval_expr(arg0.elt)
+                        self.const_env = saved
+                    return acc
+                if isinstance(arg0, (ast.List, ast.Tuple)):
+                    acc = 0.0
+                    for elt in arg0.elts:
+                        acc = acc + self.eval_expr(elt)
+                    return acc
 
         raise ValueError(f"Unsupported expression in Python MLP compiler: {ast.dump(node)}")
 
@@ -177,7 +192,17 @@ class _PyMLPLowerer:
         return out
 
     def eval_cond(self, node: ast.AST) -> MLPAffine:
-        """Lower a boolean condition (`>`, `<`, `>=`, `<=`, `and`, `or`, `not`) to a {0, 1} MLPAffine."""
+        """Lower a boolean condition (`>`, `<`, `>=`, `<=`, chained compares, `and`, `or`, `not`) to a {0, 1} MLPAffine."""
+        if isinstance(node, ast.Compare) and len(node.ops) > 1:
+            lhs = node.left
+            parts = []
+            for op, rhs in zip(node.ops, node.comparators):
+                parts.append(self.eval_cond(ast.Compare(left=lhs, ops=[op], comparators=[rhs])))
+                lhs = rhs
+            acc = parts[0]
+            for p in parts[1:]:
+                acc = self.m.relu(acc + p - 1.0)
+            return acc
         if isinstance(node, ast.Compare) and len(node.ops) == 1 and len(node.comparators) == 1:
             l = self.eval_expr(node.left)
             r = self.eval_expr(node.comparators[0])
@@ -222,6 +247,14 @@ class _PyMLPLowerer:
                 name = st.targets[0].id
                 val = self.eval_expr(st.value)
                 self.vars[name] = val
+
+            elif isinstance(st, ast.AugAssign) and isinstance(st.target, ast.Name):
+                name = st.target.id
+                rhs = ast.BinOp(left=ast.Name(id=name, ctx=ast.Load()), op=st.op, right=st.value)
+                self.vars[name] = self.eval_expr(rhs)
+
+            elif isinstance(st, ast.Pass):
+                continue
 
             elif isinstance(st, ast.If):
                 c = self.eval_cond(st.test)

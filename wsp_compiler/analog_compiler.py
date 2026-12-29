@@ -115,19 +115,102 @@ def _as_float_expr(x: Union[FloatExpr, int, float]) -> FloatExpr:
     raise TypeError(f"Expected FloatExpr or number, got {type(x)}")
 
 
-def square(x: FloatExpr) -> FloatExpr:
+def _collect_float_refs(e: FloatExpr) -> set:
+    if isinstance(e, FloatRef):
+        return {e.name}
+    if isinstance(e, FloatConst):
+        return set()
+    if isinstance(e, (ScaleExpr, SquareExpr, ReluExpr, Clamp01Expr)):
+        return _collect_float_refs(e.expr)
+    if isinstance(e, (AddExpr, MulExpr)):
+        return _collect_float_refs(e.left) | _collect_float_refs(e.right)
+    if isinstance(e, GateExpr):
+        return {e.flag.name} | _collect_float_refs(e.expr)
+    return set()
+
+
+class FloatVec:
+    """High-level vector of continuous `FloatExpr` elements supporting `+`, `-`, `*`, `@` (dot)."""
+
+    def __init__(self, elems: Sequence[Union[FloatExpr, int, float]]):
+        self.elems: List[FloatExpr] = [_as_float_expr(x) for x in elems]
+
+    def __len__(self) -> int:
+        return len(self.elems)
+
+    def __iter__(self):
+        return iter(self.elems)
+
+    def __getitem__(self, idx):
+        res = self.elems[idx]
+        return FloatVec(res) if isinstance(idx, slice) else res
+
+    def _binop(self, other, op) -> "FloatVec":
+        if isinstance(other, FloatVec):
+            if len(other) != len(self):
+                raise ValueError(f"FloatVec length mismatch: {len(self)} vs {len(other)}")
+            return FloatVec([op(a, b) for a, b in zip(self.elems, other.elems)])
+        return FloatVec([op(a, other) for a in self.elems])
+
+    def __add__(self, other) -> "FloatVec":
+        return self._binop(other, lambda a, b: a + b)
+
+    def __radd__(self, other) -> "FloatVec":
+        return self._binop(other, lambda a, b: b + a)
+
+    def __sub__(self, other) -> "FloatVec":
+        return self._binop(other, lambda a, b: a - b)
+
+    def __rsub__(self, other) -> "FloatVec":
+        return self._binop(other, lambda a, b: b - a)
+
+    def __neg__(self) -> "FloatVec":
+        return FloatVec([-a for a in self.elems])
+
+    def __mul__(self, other) -> "FloatVec":
+        return self._binop(other, lambda a, b: a * b)
+
+    def __rmul__(self, other) -> "FloatVec":
+        return self._binop(other, lambda a, b: b * a)
+
+    def __matmul__(self, other: "FloatVec") -> FloatExpr:
+        if not isinstance(other, FloatVec) or len(other) != len(self):
+            raise ValueError("Dot product `@` requires two equal-length FloatVecs")
+        acc: FloatExpr = self.elems[0] * other.elems[0]
+        for a, b in zip(self.elems[1:], other.elems[1:]):
+            acc = acc + a * b
+        return acc
+
+    def sum(self) -> FloatExpr:
+        acc: FloatExpr = self.elems[0]
+        for a in self.elems[1:]:
+            acc = acc + a
+        return acc
+
+
+def square(x: Union[FloatExpr, FloatVec]) -> Union[FloatExpr, FloatVec]:
+    if isinstance(x, FloatVec):
+        return FloatVec([SquareExpr(e) for e in x.elems])
     return SquareExpr(_as_float_expr(x))
 
 
-def relu(x: FloatExpr) -> FloatExpr:
+def relu(x: Union[FloatExpr, FloatVec]) -> Union[FloatExpr, FloatVec]:
+    if isinstance(x, FloatVec):
+        return FloatVec([ReluExpr(e) for e in x.elems])
     return ReluExpr(_as_float_expr(x))
 
 
-def clamp01(x: FloatExpr) -> FloatExpr:
+def clamp01(x: Union[FloatExpr, FloatVec]) -> Union[FloatExpr, FloatVec]:
+    if isinstance(x, FloatVec):
+        return FloatVec([Clamp01Expr(e) for e in x.elems])
     return Clamp01Expr(_as_float_expr(x))
 
 
-def gate(flag: FloatRef, expr: FloatExpr, M: float = 20.0) -> FloatExpr:
+def gate(flag: Union[FloatRef, FloatVec], expr: Union[FloatExpr, FloatVec], M: float = 20.0):
+    if isinstance(flag, FloatVec) and isinstance(expr, FloatVec):
+        return FloatVec([GateExpr(f, e, M=M) for f, e in zip(flag.elems, expr.elems)])
+    if isinstance(expr, FloatVec):
+        return FloatVec([GateExpr(flag, e, M=M) for e in expr.elems])
     return GateExpr(flag, _as_float_expr(expr), M=M)
 
 
@@ -206,10 +289,11 @@ class _AnalogLayerSpec:
 class AnalogProgram:
     """Declarative specification of a Continuous / Analog Looped Transformer."""
 
-    def __init__(self, name: str, bound: float = 8.0, n_knots: int = 32):
+    def __init__(self, name: str, bound: float = 8.0, n_knots: int = 32, auto_layers: bool = False):
         self.name = name
         self.bound = float(bound)
         self.n_knots = int(n_knots)
+        self.auto_layers = bool(auto_layers)
         self.channels: List[str] = ["const_1"]
         self.state_names: List[str] = []
         self.layers: List[_AnalogLayerSpec] = [_AnalogLayerSpec()]
@@ -232,6 +316,31 @@ class AnalogProgram:
         if name not in self.state_names:
             self.state_names.append(name)
         return FloatRef(name)
+
+    def input_vec(self, prefix: str, size: int) -> FloatVec:
+        """Declare a length-`size` vector of read-only float input channels `prefix_0..prefix_{size-1}`."""
+        return FloatVec([self.input_float(f"{prefix}_{k}") for k in range(size)])
+
+    def vec_state(self, prefix: str, size: int) -> FloatVec:
+        """Declare a length-`size` vector of mutable float state channels `prefix_0..prefix_{size-1}`."""
+        return FloatVec([self.float_state(f"{prefix}_{k}") for k in range(size)])
+
+    def pack_tokens(self, tokens: Sequence[Dict[str, Union[float, Sequence[float]]]]) -> np.ndarray:
+        """Pack named per-token dicts into initial hidden matrix `H^(0)` of shape `(T, D)`.
+
+        Scalar keys map to channel `key`; sequence keys (lists/arrays) map to `key_0, key_1, ...`.
+        """
+        slots = {name: i for i, name in enumerate(self.channels)}
+        h0 = np.zeros((len(tokens), len(self.channels)), dtype=np.float64)
+        h0[:, slots["const_1"]] = 1.0
+        for ti, tok in enumerate(tokens):
+            for k, v in tok.items():
+                if isinstance(v, (list, tuple, np.ndarray)):
+                    for j, vj in enumerate(v):
+                        h0[ti, slots[f"{k}_{j}"]] = float(vj)
+                else:
+                    h0[ti, slots[k]] = float(v)
+        return h0
 
     def next_layer(self) -> None:
         self.layers.append(_AnalogLayerSpec())
@@ -311,11 +420,33 @@ class AnalogProgram:
         ))
         return self._alloc_buffers(head_name, fields)
 
-    def update(self, reg: FloatRef, expr: Union[FloatExpr, int, float]) -> None:
-        """Set next value `reg <- expr` in the current layer."""
+    def update(self, reg: Union[FloatRef, FloatVec], expr: Union[FloatExpr, FloatVec, int, float]) -> None:
+        """Set next value `reg <- expr` (supports both scalar `FloatRef` and `FloatVec`).
+
+        When `auto_layers=True`, automatically advances to a new Transformer layer if `expr`
+        reads a channel already written in the current layer (eliminating manual `next_layer()`).
+        """
+        if isinstance(reg, FloatVec):
+            rhs_list = expr.elems if isinstance(expr, FloatVec) else [_as_float_expr(expr)] * len(reg)
+            if len(rhs_list) != len(reg):
+                raise ValueError(f"FloatVec update length mismatch: {len(reg)} vs {len(rhs_list)}")
+            if self.auto_layers:
+                deps = set().union(*(_collect_float_refs(e) for e in rhs_list))
+                if any(d in self._cur.updates for d in deps):
+                    self.next_layer()
+            for r, e in zip(reg.elems, rhs_list):
+                if not isinstance(r, FloatRef) or r.name not in self.state_names:
+                    raise ValueError(f"'{r}' is not a mutable float_state")
+                self._cur.updates[r.name] = _as_float_expr(e)
+            return
         if reg.name not in self.state_names:
             raise ValueError(f"'{reg.name}' is not a mutable float_state")
-        self._cur.updates[reg.name] = _as_float_expr(expr)
+        rhs = _as_float_expr(expr)
+        if self.auto_layers:
+            deps = _collect_float_refs(rhs)
+            if any(d in self._cur.updates for d in deps):
+                self.next_layer()
+        self._cur.updates[reg.name] = rhs
 
 
 # ---------------------------------------------------------------------------

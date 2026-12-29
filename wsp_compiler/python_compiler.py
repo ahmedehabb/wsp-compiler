@@ -42,6 +42,36 @@ def _const_pow2(node: ast.AST) -> Optional[int]:
         if v > 0 and (v & (v - 1)) == 0:
             return v.bit_length() - 1
     return None
+
+
+def _const_int(node: ast.AST) -> Optional[int]:
+    """Extract an integer literal (including unary `-c` / `+c`), or None."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, int) and not isinstance(node.value, bool):
+        return int(node.value)
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
+        v = _const_int(node.operand)
+        return -v if v is not None else None
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.UAdd):
+        return _const_int(node.operand)
+    return None
+
+
+def _mul_const_int(expr: IntExpr, c: int, width: int) -> IntExpr:
+    """Exact multiplication `expr * c` for integer constant `c` via binary shift-and-add."""
+    if c == 0:
+        return IntExpr.const(0, width)
+    neg = c < 0
+    k = -c if neg else c
+    acc: Optional[IntExpr] = None
+    bit = 0
+    while k > 0:
+        if k & 1:
+            term = expr << bit if bit > 0 else expr
+            acc = term if acc is None else (acc + term)
+        k >>= 1
+        bit += 1
+    assert acc is not None
+    return acc.neg() if neg else acc
 from ._validation import validate_integer, validate_positive_int, validate_width
 
 
@@ -165,24 +195,32 @@ def compile_python_function(
                 if k is not None:
                     mask = (1 << k) - 1
                     return lambda r, a=lf, m=mask: a(r) & IntExpr.const(m, width)
-        if (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Name)
-            and node.func.id in ("min", "max")
-            and len(node.args) == 2
-        ):
-            af, bf = make_int_eval(node.args[0]), make_int_eval(node.args[1])
-            if node.func.id == "min":
-                return (
-                    (lambda r, a=af, b=bf: IntMux(a(r).signed_lt(b(r)), a(r), b(r)))
-                    if signed
-                    else (lambda r, a=af, b=bf: IntMin(a(r), b(r)))
-                )
-            return (
-                (lambda r, a=af, b=bf: IntMux(a(r).signed_gt(b(r)), a(r), b(r)))
-                if signed
-                else (lambda r, a=af, b=bf: IntMax(a(r), b(r)))
-            )
+            if isinstance(node.op, ast.Mult):
+                c_r = _const_int(node.right)
+                if c_r is not None:
+                    return lambda r, a=lf, c=c_r: _mul_const_int(a(r), c, width)
+                c_l = _const_int(node.left)
+                if c_l is not None:
+                    return lambda r, b=rf, c=c_l: _mul_const_int(b(r), c, width)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            if node.func.id == "abs" and len(node.args) == 1:
+                af = make_int_eval(node.args[0])
+                if signed:
+                    return lambda r, a=af: IntMux(a(r).signed_lt(IntExpr.const(0, width)), a(r).neg(), a(r))
+                return af
+            if node.func.id in ("min", "max") and len(node.args) >= 2:
+                arg_fs = [make_int_eval(a) for a in node.args]
+                is_min = node.func.id == "min"
+                def _minmax(r, fs=arg_fs, mn=is_min):
+                    acc = fs[0](r)
+                    for f in fs[1:]:
+                        b = f(r)
+                        if mn:
+                            acc = IntMux(acc.signed_lt(b), acc, b) if signed else IntMin(acc, b)
+                        else:
+                            acc = IntMux(acc.signed_gt(b), acc, b) if signed else IntMax(acc, b)
+                    return acc
+                return _minmax
         raise NotImplementedError(f"Unsupported integer expression: {ast.dump(node)}")
 
     def make_bool_eval(node: ast.AST) -> Callable[[Dict[str, IntExpr]], Expr]:
@@ -233,6 +271,7 @@ def compile_python_function(
         raise NotImplementedError(f"Unsupported boolean condition: {ast.dump(node)}")
 
     end_halt_label = fresh_label("halt")
+    loop_stack: List[Tuple[str, str]] = []  # (continue_label, break_label)
 
     def emit_stmts(stmts: List[ast.stmt]) -> None:
         for st in stmts:
@@ -286,7 +325,9 @@ def compile_python_function(
                 imp.if_goto(make_bool_eval(st.test), lbl_body, lbl_exit)
                 code_lines.append(f"{len(code_lines)}: while {ast.unparse(st.test)} (else goto {lbl_exit})")
                 imp.label(lbl_body)
+                loop_stack.append((lbl_loop, lbl_exit))
                 emit_stmts(st.body)
+                loop_stack.pop()
                 imp.goto(lbl_loop)
                 code_lines.append(f"{len(code_lines)}: goto {lbl_loop}")
                 imp.label(lbl_exit)
@@ -296,20 +337,38 @@ def compile_python_function(
                 r_args = st.iter.args
                 start_node = ast.Constant(value=0) if len(r_args) == 1 else r_args[0]
                 stop_node = r_args[0] if len(r_args) == 1 else r_args[1]
+                step_val = _const_int(r_args[2]) if len(r_args) >= 3 else 1
+                if step_val is None or step_val <= 0:
+                    raise NotImplementedError("range() step must be a positive integer constant")
                 imp.assign(var_nm, make_int_eval(start_node))
                 code_lines.append(f"{len(code_lines)}: {var_nm} = {ast.unparse(start_node)}")
-                lbl_loop, lbl_body, lbl_exit = fresh_label("for"), fresh_label("fbody"), fresh_label("fend")
+                lbl_loop, lbl_body, lbl_step, lbl_exit = fresh_label("for"), fresh_label("fbody"), fresh_label("fstep"), fresh_label("fend")
                 imp.label(lbl_loop)
                 cond_ast = ast.Compare(left=ast.Name(id=var_nm, ctx=ast.Load()), ops=[ast.Lt()], comparators=[stop_node])
                 imp.if_goto(make_bool_eval(cond_ast), lbl_body, lbl_exit)
                 code_lines.append(f"{len(code_lines)}: for {var_nm} < {ast.unparse(stop_node)}")
                 imp.label(lbl_body)
+                loop_stack.append((lbl_step, lbl_exit))
                 emit_stmts(st.body)
-                imp.assign(var_nm, lambda r, v=var_nm: r[v] + IntExpr.const(1, width))
-                code_lines.append(f"{len(code_lines)}: {var_nm} = {var_nm} + 1")
+                loop_stack.pop()
+                imp.label(lbl_step)
+                imp.assign(var_nm, lambda r, v=var_nm, sv=step_val: r[v] + IntExpr.const(sv, width))
+                code_lines.append(f"{len(code_lines)}: {var_nm} = {var_nm} + {step_val}")
                 imp.goto(lbl_loop)
                 code_lines.append(f"{len(code_lines)}: goto {lbl_loop}")
                 imp.label(lbl_exit)
+            elif isinstance(st, ast.Break):
+                if not loop_stack:
+                    raise SyntaxError("`break` outside loop")
+                imp.goto(loop_stack[-1][1])
+                code_lines.append(f"{len(code_lines)}: break -> goto {loop_stack[-1][1]}")
+            elif isinstance(st, ast.Continue):
+                if not loop_stack:
+                    raise SyntaxError("`continue` outside loop")
+                imp.goto(loop_stack[-1][0])
+                code_lines.append(f"{len(code_lines)}: continue -> goto {loop_stack[-1][0]}")
+            elif isinstance(st, ast.Pass):
+                continue
             elif isinstance(st, ast.Return):
                 assert st.value is not None
                 imp.assign("__ret", make_int_eval(st.value))
@@ -606,24 +665,32 @@ def compile_python_array_function(
                 if k is not None:
                     mask = (1 << k) - 1
                     return lambda r, a=lf, m=mask: a(r) & IntExpr.const(m, width)
-        if (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Name)
-            and node.func.id in ("min", "max")
-            and len(node.args) == 2
-        ):
-            af, bf = make_int_eval(node.args[0]), make_int_eval(node.args[1])
-            if node.func.id == "min":
-                return (
-                    (lambda r, a=af, b=bf: IntMux(a(r).signed_lt(b(r)), a(r), b(r)))
-                    if signed
-                    else (lambda r, a=af, b=bf: IntMin(a(r), b(r)))
-                )
-            return (
-                (lambda r, a=af, b=bf: IntMux(a(r).signed_gt(b(r)), a(r), b(r)))
-                if signed
-                else (lambda r, a=af, b=bf: IntMax(a(r), b(r)))
-            )
+            if isinstance(node.op, ast.Mult):
+                c_r = _const_int(node.right)
+                if c_r is not None:
+                    return lambda r, a=lf, c=c_r: _mul_const_int(a(r), c, width)
+                c_l = _const_int(node.left)
+                if c_l is not None:
+                    return lambda r, b=rf, c=c_l: _mul_const_int(b(r), c, width)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            if node.func.id == "abs" and len(node.args) == 1:
+                af = make_int_eval(node.args[0])
+                if signed:
+                    return lambda r, a=af: IntMux(a(r).signed_lt(IntExpr.const(0, width)), a(r).neg(), a(r))
+                return af
+            if node.func.id in ("min", "max") and len(node.args) >= 2:
+                arg_fs = [make_int_eval(a) for a in node.args]
+                is_min = node.func.id == "min"
+                def _minmax(r, fs=arg_fs, mn=is_min):
+                    acc = fs[0](r)
+                    for f in fs[1:]:
+                        b = f(r)
+                        if mn:
+                            acc = IntMux(acc.signed_lt(b), acc, b) if signed else IntMin(acc, b)
+                        else:
+                            acc = IntMux(acc.signed_gt(b), acc, b) if signed else IntMax(acc, b)
+                    return acc
+                return _minmax
         raise NotImplementedError(f"Unsupported int expr: {ast.dump(node)}")
 
     def _is_len_arr(node: ast.AST) -> bool:
@@ -704,6 +771,7 @@ def compile_python_array_function(
         code_lines.append(f"{len(code_lines)}: {sname} = RAM[__addr]")
 
     halt_lbl = fresh_lbl("halt")
+    arr_loop_stack: List[Tuple[str, str]] = []  # (continue_lbl, break_lbl)
 
     def emit_stmts(stmts: List[ast.stmt]):
         for st in stmts:
@@ -780,7 +848,10 @@ def compile_python_array_function(
                 _emit_len_preload_if_needed(st.test)
                 insts.append({"op": "branch", "cond": make_bool_eval(st.test), "t": lb, "f": lx})
                 code_lines.append(f"{len(code_lines)}: while {ast.unparse(st.test)}")
-                labels[lb] = len(insts); emit_stmts(st.body)
+                labels[lb] = len(insts)
+                arr_loop_stack.append((ll, lx))
+                emit_stmts(st.body)
+                arr_loop_stack.pop()
                 insts.append({"op": "goto", "lbl": ll}); code_lines.append(f"{len(code_lines)}: goto {ll}")
                 labels[lx] = len(insts)
             elif isinstance(st, ast.For):
@@ -789,19 +860,38 @@ def compile_python_array_function(
                 r_args = st.iter.args
                 start_node = ast.Constant(value=0) if len(r_args) == 1 else r_args[0]
                 stop_node = r_args[0] if len(r_args) == 1 else r_args[1]
+                step_val = _const_int(r_args[2]) if len(r_args) >= 3 else 1
+                if step_val is None or step_val <= 0:
+                    raise NotImplementedError("range() step must be a positive integer constant")
                 insts.append({"op": "assign", "target": var_nm, "rhs": make_int_eval(start_node)})
                 code_lines.append(f"{len(code_lines)}: {var_nm} = {ast.unparse(start_node)}")
-                ll, lb, lx = fresh_lbl("for"), fresh_lbl("fbody"), fresh_lbl("fend")
+                ll, lb, ls, lx = fresh_lbl("for"), fresh_lbl("fbody"), fresh_lbl("fstep"), fresh_lbl("fend")
                 labels[ll] = len(insts)
                 cond_ast = ast.Compare(left=ast.Name(id=var_nm, ctx=ast.Load()), ops=[ast.Lt()], comparators=[stop_node])
                 _emit_len_preload_if_needed(cond_ast)
                 insts.append({"op": "branch", "cond": make_bool_eval(cond_ast), "t": lb, "f": lx})
                 code_lines.append(f"{len(code_lines)}: for {var_nm} < {ast.unparse(stop_node)}")
-                labels[lb] = len(insts); emit_stmts(st.body)
-                insts.append({"op": "assign", "target": var_nm, "rhs": lambda r, v=var_nm: r[v] + IntExpr.const(1, width)})
-                code_lines.append(f"{len(code_lines)}: {var_nm} = {var_nm} + 1")
+                labels[lb] = len(insts)
+                arr_loop_stack.append((ls, lx))
+                emit_stmts(st.body)
+                arr_loop_stack.pop()
+                labels[ls] = len(insts)
+                insts.append({"op": "assign", "target": var_nm, "rhs": lambda r, v=var_nm, sv=step_val: r[v] + IntExpr.const(sv, width)})
+                code_lines.append(f"{len(code_lines)}: {var_nm} = {var_nm} + {step_val}")
                 insts.append({"op": "goto", "lbl": ll}); code_lines.append(f"{len(code_lines)}: goto {ll}")
                 labels[lx] = len(insts)
+            elif isinstance(st, ast.Break):
+                if not arr_loop_stack:
+                    raise SyntaxError("`break` outside loop")
+                insts.append({"op": "goto", "lbl": arr_loop_stack[-1][1]})
+                code_lines.append(f"{len(code_lines)}: break -> goto {arr_loop_stack[-1][1]}")
+            elif isinstance(st, ast.Continue):
+                if not arr_loop_stack:
+                    raise SyntaxError("`continue` outside loop")
+                insts.append({"op": "goto", "lbl": arr_loop_stack[-1][0]})
+                code_lines.append(f"{len(code_lines)}: continue -> goto {arr_loop_stack[-1][0]}")
+            elif isinstance(st, ast.Pass):
+                continue
             elif isinstance(st, ast.Return):
                 if not returns_array:
                     insts.append({"op": "assign", "target": "__ret", "rhs": make_int_eval(st.value)})

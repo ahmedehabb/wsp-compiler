@@ -41,7 +41,7 @@ Run the live showcase and test suite:
 ```bash
 python3 -m wsp_compiler                # compiles & runs 5 live demos
 python3 verification/verify_theorems.py  # numerical checks for all 6 Appendix A theorems
-pytest -v                              # 44/44 unit, UX, use-case & theorem tests
+pytest -v                              # 51/51 unit, UX, use-case & theorem tests
 ```
 
 ---
