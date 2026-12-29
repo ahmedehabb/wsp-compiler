@@ -76,7 +76,7 @@ spliced, report = wsp.splice(base_rl_policy, mountaincar_fix, select="min_norm")
 
 ### 2. PyTorch-Style OOP Looped Transformers (`wsp.GridProgram` & `wsp.ProgramModule`)
 
-Write `setup()`, `step()`, and `output()` and execute directly on ASCII grids or 1D strings via `.run()`:
+Write `setup()`, `step()`, and `output()` and call directly on ASCII grids or 1D strings:
 
 ```python
 import wsp_compiler as wsp
@@ -98,7 +98,7 @@ class FloodFill(wsp.GridProgram):
 
 ct = wsp.compile(FloodFill)
 print(ct.summary())
-solved = ct.run([
+solved = ct([
     "######",
     "#S..##",
     "###..#",
@@ -108,7 +108,7 @@ solved = ct.run([
 # -> ["######", "#SSS##", "###SS#", "#.#SS#", "######"]
 ```
 
-For multi-layer or general programs, `ProgramModule` also provides `self.next_layer()`, `self.left()` / `self.right()` / `self.offset()` (1D), `self.any_in_row()` / `any_in_col()` / `any_in_box3()` (Sudoku), and `self.read_match()` (key-matching memory for arrays, graphs, and CPUs). Any compiled Looped Transformer's FFN rules (plus value routing and readout heads) can be symbolically decompiled back to readable rules via `wsp.decompile(ct)` or formally verified via `wsp.verify(ct, grid)`.
+For multi-layer or general programs, `ProgramModule` also provides `self.next_layer()`, `self.neighbors_4()` / `self.neighbors_8()`, `self.global_any()`, `self.int_state()`, `self.left()` / `self.right()` / `self.offset()` (1D), `self.any_in_row()` / `any_in_col()` / `any_in_box3()` (Sudoku), and `self.read_match()` (key-matching memory for arrays, graphs, and CPUs). Any compiled Looped Transformer's FFN rules (plus value routing and readout heads) can be symbolically decompiled back to readable rules via `wsp.decompile(ct)` or formally verified via `wsp.verify(ct, grid)`.
 
 ### 3. Plain Python (Loops, Arrays & Recursion) → Looped Transformer
 
@@ -119,9 +119,9 @@ import wsp_compiler as wsp
 
 def binary_search(arr, target):
     lo = 0
-    hi = 7
+    hi = len(arr)
     while lo < hi:
-        mid = (lo + hi) >> 1
+        mid = (lo + hi) // 2
         v = arr[mid]
         if v == target:
             return mid
