@@ -282,11 +282,13 @@ If you find this paper or library useful, please cite:
 
 ```bibtex
 @misc{bahloul2026wspcompiler,
-  title  = {Weight-Space Programming as Compilation},
-  author = {Ahmed Bahloul},
-  year   = {2026},
-  url    = {https://www.alphaxiv.org/abs/2612.weight-space-programming-compilation},
-  note   = {Code: https://github.com/ahmedehabb/wsp-compiler}
+  title     = {Weight-Space Programming as Compilation},
+  author    = {Ahmed Bahloul},
+  year      = {2026},
+  publisher = {alphaXiv},
+  doi       = {10.83249/rn5j-qw67},
+  url       = {https://www.alphaxiv.org/abs/2612.weight-space-programming-compilation},
+  note      = {Code: https://github.com/ahmedehabb/wsp-compiler}
 }
 ```
 
