@@ -40,7 +40,7 @@ pip install -e ".[minatar]"    # for MinAtar benchmark scripts
 Run the live showcase and test suite:
 ```bash
 python3 -m wsp_compiler        # compiles & runs 5 live demos
-pytest -v                      # 32/32 unit, use-case & validation tests
+pytest -v                      # 38/38 unit, use-case & Appendix A theorem tests
 ```
 
 ---
@@ -270,6 +270,7 @@ docs/figs/             # Paper figures
 examples/              # Standalone runnable scripts across all capability families
 benchmarks/            # 26-model automated verification suite (`run_all.py`)
 tests/                 # Pytest unit, use-case & validation suite (`pytest -v`)
+└── test_theorems.py   # Numerical checks for all 6 Appendix A theorems & propositions
 ```
 
 ---
