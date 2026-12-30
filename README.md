@@ -1,10 +1,10 @@
 # `wsp-compiler` — Weight-Space Programming as Compilation
 
-**Official implementation of [*Weight-Space Programming as Compilation*](https://www.alphaxiv.org/abs/2612.weight-space-programming-compilation) (Ahmed Bahloul, Technical University of Munich).**
+**Official implementation of [*Weight-Space Programming as Compilation*](https://arxiv.org/abs/2612.46094) (Ahmed Bahloul, Technical University of Munich).**
 
 An open-source framework for deterministic Weight-Space Programming: compile plain Python, PyTorch-style OOP modules, and optimization routines directly into standard PyTorch MLPs, Looped Transformers, and PEFT LoRAs, with zero SGD and zero LLM float-writing.
 
-[![Paper (alphaXiv)](https://img.shields.io/badge/Paper-alphaXiv-b31b1b.svg)](https://www.alphaxiv.org/abs/2612.weight-space-programming-compilation)
+[![arXiv](https://img.shields.io/badge/arXiv-2612.46094-b31b1b.svg)](https://arxiv.org/abs/2612.46094)
 [![Interactive Blog](https://img.shields.io/badge/Interactive_Blog-39_Live_Models-2b5c8f.svg)](https://ahmedehabb.github.io/blog/2026/weight-space-programming-as-compilation/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/python-3.9+-blue.svg)](https://www.python.org/)
@@ -282,13 +282,13 @@ If you find this paper or library useful, please cite:
 
 ```bibtex
 @misc{bahloul2026wspcompiler,
-  title     = {Weight-Space Programming as Compilation},
-  author    = {Ahmed Bahloul},
-  year      = {2026},
-  publisher = {alphaXiv},
-  doi       = {10.83249/rn5j-qw67},
-  url       = {https://www.alphaxiv.org/abs/2612.weight-space-programming-compilation},
-  note      = {Code: https://github.com/ahmedehabb/wsp-compiler}
+  title         = {Weight-Space Programming as Compilation},
+  author        = {Ahmed Bahloul},
+  year          = {2026},
+  eprint        = {2612.46094},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.LG},
+  url           = {https://arxiv.org/abs/2612.46094}
 }
 ```
 
